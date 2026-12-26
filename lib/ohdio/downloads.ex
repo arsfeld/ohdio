@@ -380,34 +380,37 @@ defmodule Ohdio.Downloads do
 
   """
   def retry_queue_item(%QueueItem{} = queue_item) do
-    audiobook = Repo.get!(Audiobook, queue_item.audiobook_id)
-
-    queue_item
-    |> QueueItem.changeset(%{status: :queued, attempts: 0, error_message: nil})
-    |> save_with_job(audiobook)
+    save_with_job(queue_item.audiobook_id, fn existing ->
+      {:ok,
+       QueueItem.changeset(existing || %QueueItem{audiobook_id: queue_item.audiobook_id}, %{
+         status: :queued,
+         attempts: 0,
+         error_message: nil
+       })}
+    end)
   end
 
   @doc """
   Queues an audiobook for download, together with the job that carries it out.
 
-  Returns `{:error, :already_queued}` when the audiobook is waiting or being downloaded.
+  Returns `{:error, :already_queued}` when the audiobook is waiting or being downloaded, and
+  `{:error, :not_found}` when it was deleted.
   """
   def request_download(%Audiobook{} = audiobook) do
-    case Repo.get_by(QueueItem, audiobook_id: audiobook.id) do
+    save_with_job(audiobook.id, fn
       %QueueItem{status: status} when status in [:queued, :processing] ->
         {:error, :already_queued}
 
       existing ->
-        (existing || %QueueItem{})
-        |> QueueItem.changeset(%{
-          audiobook_id: audiobook.id,
-          status: :queued,
-          priority: 5,
-          attempts: 0,
-          error_message: nil
-        })
-        |> save_with_job(audiobook)
-    end
+        {:ok,
+         QueueItem.changeset(existing || %QueueItem{}, %{
+           audiobook_id: audiobook.id,
+           status: :queued,
+           priority: 5,
+           attempts: 0,
+           error_message: nil
+         })}
+    end)
   end
 
   # Asking Spotify about a song that is already known would only use up requests
@@ -417,21 +420,27 @@ defmodule Ohdio.Downloads do
   defp job_for(audiobook, item),
     do: DownloadWorker.new(%{queue_item_id: item.id, audiobook_id: audiobook.id})
 
-  # An item without a job would stay queued forever, so both are saved or neither is
-  defp save_with_job(changeset, audiobook) do
-    result =
-      Repo.transaction(fn ->
-        with {:ok, item} <- Repo.insert_or_update(changeset),
-             {:ok, job} <- Oban.insert(job_for(audiobook, item)) do
-          Logger.info(
-            "Queue item #{item.id} (audiobook #{item.audiobook_id}) queued as job #{job.id}"
-          )
+  # An item without a job would stay queued forever, so both are saved or neither is.
+  # Immediate, so that nothing is deleted between looking and saving
+  defp save_with_job(audiobook_id, changeset_for) do
+    save = fn ->
+      with %Audiobook{} = audiobook <- Repo.get(Audiobook, audiobook_id),
+           existing = Repo.get_by(QueueItem, audiobook_id: audiobook_id),
+           {:ok, changeset} <- changeset_for.(existing),
+           {:ok, item} <- Repo.insert_or_update(changeset),
+           {:ok, job} <- Oban.insert(job_for(audiobook, item)) do
+        Logger.info(
+          "Queue item #{item.id} (audiobook #{item.audiobook_id}) queued as job #{job.id}"
+        )
 
-          item
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end)
+        item
+      else
+        nil -> Repo.rollback(:not_found)
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end
+
+    result = Repo.transaction(save, mode: :immediate)
 
     with {:ok, item} <- result do
       Phoenix.PubSub.broadcast(

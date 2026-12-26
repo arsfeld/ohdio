@@ -42,6 +42,16 @@ defmodule Ohdio.Downloads.EnqueueTest do
     end
   end
 
+  test "an item that was just deleted is not queued" do
+    audiobook = audiobook_fixture()
+    item = queue_item_fixture(%{audiobook_id: audiobook.id, status: :failed})
+    Ohdio.Repo.delete!(audiobook)
+
+    assert Downloads.request_download(audiobook) == {:error, :not_found}
+    assert Downloads.retry_queue_item(item) == {:error, :not_found}
+    assert all_enqueued() == []
+  end
+
   test "retry_queue_item/1 enqueues a job and gives the item all its attempts back" do
     audiobook = audiobook_fixture()
 

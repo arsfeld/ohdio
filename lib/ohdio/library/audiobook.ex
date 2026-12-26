@@ -39,6 +39,7 @@ defmodule Ohdio.Library.Audiobook do
       :song,
       :status
     ])
+    |> update_change(:url, &Ohdio.Spotify.canonical_url/1)
     |> validate_required_fields()
     |> validate_url(:url)
     |> unique_constraint(:url)

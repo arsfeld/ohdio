@@ -97,11 +97,7 @@ defmodule Ohdio.Workers.DownloadWorker do
   end
 
   defp perform_download(queue_item, audiobook) do
-    # Sanitize filename - ASCII only to avoid encoding issues. The id keeps apart
-    # audiobooks with the same title, which would otherwise reuse each other's file
-    sanitized_title = sanitize_filename(audiobook.title)
-
-    output_path = Path.join(download_dir(), "#{sanitized_title}_#{audiobook.id}.mp3")
+    output_path = output_path(audiobook)
 
     # Download with yt-dlp
     case download_audiobook(audiobook.url, output_path, audiobook.id, audiobook.song) do
@@ -119,6 +115,11 @@ defmodule Ohdio.Workers.DownloadWorker do
         handle_error(queue_item, audiobook, reason)
     end
   end
+
+  # Sanitize filename - ASCII only to avoid encoding issues. The id keeps apart
+  # audiobooks with the same title, which would otherwise reuse each other's file
+  defp output_path(audiobook),
+    do: Path.join(download_dir(), "#{sanitize_filename(audiobook.title)}_#{audiobook.id}.mp3")
 
   @doc false
   # The user may have deleted either record while the download ran
@@ -367,8 +368,9 @@ defmodule Ohdio.Workers.DownloadWorker do
 
       _ ->
         # Deleted while downloading, or its queue entry was cleared: nothing to try again
-        if audiobook = Repo.get(Library.Audiobook, audiobook.id) do
-          Library.update_audiobook(audiobook, %{status: :failed})
+        case Repo.get(Library.Audiobook, audiobook.id) do
+          nil -> File.rm(output_path(audiobook))
+          audiobook -> Library.update_audiobook(audiobook, %{status: :failed})
         end
 
         {:discard, :resource_not_found}

@@ -64,6 +64,32 @@ defmodule Ohdio.Library.CollectionTest do
     assert %{status: :completed, file_path: "/x/one.mp3", song: %{"name" => "One"}} = imported
   end
 
+  test "a link copied from Spotify is the same playlist and the same song" do
+    {:ok, first, [one]} = Library.import_collection(@url, listing(["One"]))
+
+    for url <- [
+          @url <> "?si=1234",
+          "https://open.spotify.com/intl-fr/playlist/abc#x",
+          "https://open.spotify.com/playlist/abc/"
+        ] do
+      assert {:ok, %{id: id, url: @url}, _} = Library.import_collection(url, listing(["One"]))
+      assert id == first.id
+    end
+
+    assert {:error, _} = Library.create_audiobook(%{title: "x", url: one.url <> "?si=1234"})
+    assert Repo.aggregate(Audiobook, :count) == 1
+    # Other sites use the query to say what to play
+    assert {:ok, %{url: "https://youtube.com/watch?v=1"}} =
+             Library.create_audiobook(%{title: "x", url: "https://youtube.com/watch?v=1"})
+  end
+
+  test "a song that never got its details takes them from the listing" do
+    audiobook_fixture(%{url: song("One")["url"], title: "Spotify track", author: "Unknown"})
+    {:ok, _, [imported]} = Library.import_collection(@url, listing(["One"]))
+
+    assert %{title: "One", author: "A", duration: 10, cover_image_url: "https://c/One"} = imported
+  end
+
   test "nothing is saved when a song is invalid" do
     listing = listing(["One"])
     listing = Map.update!(listing, "songs", &(&1 ++ [%{song("Two") | "url" => "nope"}]))

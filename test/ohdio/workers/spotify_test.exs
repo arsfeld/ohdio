@@ -35,6 +35,14 @@ defmodule Ohdio.Workers.SpotifyTest do
     perform_job(MetadataExtractWorker, %{audiobook_id: audiobook.id, url: audiobook.url}, opts)
   end
 
+  defp wait_for(file, tries \\ 200) do
+    cond do
+      File.exists?(file) -> :ok
+      tries == 0 -> flunk("#{file} never appeared")
+      true -> Process.sleep(10) && wait_for(file, tries - 1)
+    end
+  end
+
   test "a playlist becomes one queued download per track" do
     FakeTools.install(@save)
     {audiobook, _item} = playlist()
@@ -177,6 +185,23 @@ defmodule Ohdio.Workers.SpotifyTest do
       assert {:error, _} = run_metadata(audiobook, attempt: 3)
       assert Downloads.get_queue_item!(item.id).status == :failed
     end)
+  end
+
+  test "a playlist that is deleted while it is read does not come back" do
+    # The fake lists the songs only once the entry is gone
+    FakeTools.install("touch $4.started; while [ ! -e $4.go ]; do sleep 0.01; done\n" <> @save)
+    {audiobook, _item} = playlist()
+    file = Path.join(System.tmp_dir!(), "ohdio_songs_#{audiobook.id}.json")
+    on_exit(fn -> for end_ <- [".started", ".go"], do: File.rm(file <> end_) end)
+
+    job = Task.async(fn -> run_metadata(audiobook) end)
+    wait_for(file <> ".started")
+    {:ok, 1} = Library.delete_items([audiobook.id])
+    File.touch!(file <> ".go")
+
+    assert {:discard, :resource_not_found} = Task.await(job)
+    assert Repo.all(Ohdio.Library.Collection) == []
+    assert Repo.all(Audiobook) == []
   end
 
   test "a playlist that cannot be saved ends as failed" do

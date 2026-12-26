@@ -11,6 +11,7 @@ defmodule Ohdio.Library do
   alias Ohdio.Library.CategoryScrape
   alias Ohdio.Library.Collection
   alias Ohdio.Library.CollectionItem
+  alias Ohdio.Spotify
 
   @doc """
   Returns the list of audiobooks.
@@ -115,39 +116,44 @@ defmodule Ohdio.Library do
   collection and its listed audiobooks; nothing is saved when one of them is invalid.
   """
   def import_collection(url, %{"name" => name, "songs" => songs} = listing) do
-    result =
-      Repo.transaction(fn ->
-        collection =
-          (Repo.get_by(Collection, url: url) || %Collection{})
-          |> Collection.changeset(%{
-            title: name,
-            url: url,
-            cover_image_url: listing["cover_url"]
-          })
-          |> save!()
+    url = Spotify.canonical_url(url)
 
-        audiobooks =
-          songs
-          |> Enum.uniq_by(& &1["url"])
-          |> Enum.with_index(1)
-          |> Enum.map(fn {song, position} ->
-            audiobook = import_song!(song)
+    # Immediate, because SQLite refuses to let a transaction that began by reading write
+    # after something else did, such as a download that finishes
+    import = fn ->
+      collection =
+        (Repo.get_by(Collection, url: url) || %Collection{})
+        |> Collection.changeset(%{
+          title: name,
+          url: url,
+          cover_image_url: listing["cover_url"]
+        })
+        |> save!()
 
-            Repo.insert!(
-              %CollectionItem{
-                collection_id: collection.id,
-                audiobook_id: audiobook.id,
-                position: position
-              },
-              on_conflict: [set: [position: position]],
-              conflict_target: [:collection_id, :audiobook_id]
-            )
+      audiobooks =
+        songs
+        |> Enum.uniq_by(& &1["url"])
+        |> Enum.with_index(1)
+        |> Enum.map(fn {song, position} ->
+          audiobook = import_song!(song)
 
-            audiobook
-          end)
+          Repo.insert!(
+            %CollectionItem{
+              collection_id: collection.id,
+              audiobook_id: audiobook.id,
+              position: position
+            },
+            on_conflict: [set: [position: position]],
+            conflict_target: [:collection_id, :audiobook_id]
+          )
 
-        {collection, audiobooks}
-      end)
+          audiobook
+        end)
+
+      {collection, audiobooks}
+    end
+
+    result = Repo.transaction(import, mode: :immediate)
 
     with {:ok, {collection, audiobooks}} <- result, do: {:ok, collection, audiobooks}
   end
@@ -217,16 +223,22 @@ defmodule Ohdio.Library do
   end
 
   defp import_song!(song) do
-    case Repo.get_by(Audiobook, url: song["url"]) do
+    details = %{
+      title: song["name"],
+      author: song["artist"],
+      url: song["url"],
+      duration: song["duration"],
+      cover_image_url: song["cover_url"],
+      song: song
+    }
+
+    case Repo.get_by(Audiobook, url: Spotify.canonical_url(song["url"])) do
       nil ->
-        Audiobook.changeset(%Audiobook{}, %{
-          title: song["name"],
-          author: song["artist"],
-          url: song["url"],
-          duration: song["duration"],
-          cover_image_url: song["cover_url"],
-          song: song
-        })
+        Audiobook.changeset(%Audiobook{}, details)
+
+      # Added on its own, but Spotify never told its details: it only has a placeholder title
+      %{song: nil, status: status} = audiobook when status != :completed ->
+        Audiobook.changeset(audiobook, details)
 
       audiobook ->
         Audiobook.changeset(audiobook, %{song: song})

@@ -99,6 +99,18 @@ defmodule Ohdio.Library.DeleteTest do
                {:discard, :resource_not_found}
     end
 
+    test "a download that fails after its file was made leaves no file" do
+      downloads = Ohdio.FakeTools.install("exit 1")
+      File.mkdir_p!(downloads)
+      audiobook = audiobook_fixture(%{title: "Gone"})
+      item = queue_item_fixture(%{audiobook_id: audiobook.id})
+      File.write!(Path.join(downloads, "Gone_#{audiobook.id}.mp3"), "x")
+      Repo.delete!(audiobook)
+
+      DownloadWorker.handle_error(item, audiobook, :metadata_embed_failed)
+      assert File.ls!(downloads) == []
+    end
+
     test "a metadata job for a deleted item is discarded" do
       assert perform_job(MetadataExtractWorker, %{audiobook_id: 999, url: "https://x.y/z"}) ==
                {:discard, :resource_not_found}

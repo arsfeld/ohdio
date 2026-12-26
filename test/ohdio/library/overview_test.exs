@@ -133,6 +133,8 @@ defmodule Ohdio.Library.OverviewTest do
     end
 
     test "returns :error for an id that does not exist" do
+      assert Overview.load_collection("99999999999999999999") == :error
+
       for id <- ["999", "abc", "1x", ""], do: assert(Overview.load_collection(id) == :error)
     end
   end

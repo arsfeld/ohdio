@@ -11,6 +11,9 @@ defmodule Ohdio.Library.Overview do
   alias Ohdio.Library.{Audiobook, Collection, CollectionItem}
   alias Ohdio.Repo
 
+  # The largest SQLite can look up
+  @max_id 9_223_372_036_854_775_807
+
   @states [:active, :ready, :missing, :failed]
 
   defstruct entries: [], collections: [], counts: %{}
@@ -45,7 +48,7 @@ defmodule Ohdio.Library.Overview do
   The entries' `collections` are the other ones they are in.
   """
   def load_collection(id) do
-    with {id, ""} <- Integer.parse(to_string(id)),
+    with {id, ""} when id <= @max_id <- Integer.parse(to_string(id)),
          %Collection{} = collection <- Repo.get(Collection, id) do
       ids = from i in CollectionItem, where: i.collection_id == ^id, select: i.audiobook_id
       links = Repo.all(from i in CollectionItem, where: i.audiobook_id in subquery(ids))

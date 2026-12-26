@@ -90,6 +90,10 @@ defmodule OhdioWeb.LibraryList do
   defp handle_event("search", %{"search" => search}, socket),
     do: {:halt, patch(socket, [search: search], replace: true)}
 
+  # The entries' own order goes one way only
+  defp handle_event("sort", %{"by" => "position"}, socket),
+    do: {:halt, patch(socket, sort_by: nil, sort_order: :asc)}
+
   defp handle_event("sort", %{"by" => by}, socket) do
     opts = socket.assigns.opts
     same? = to_string(opts[:sort_by]) == by

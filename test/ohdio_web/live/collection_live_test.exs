@@ -91,6 +91,15 @@ defmodule OhdioWeb.CollectionLiveTest do
     refute has_element?(view, zip)
   end
 
+  test "can go back to the playlist's order after sorting", %{conn: conn} = ctx do
+    path = ~p"/library/collections/#{ctx.collection.id}"
+    {:ok, view, _html} = live(conn, path <> "?sort=title&order=asc")
+
+    view |> element("#sort-position") |> render_click()
+    assert_patch(view, path)
+    assert render(view) =~ ~r/Zzz.*Mmm.*Aaa/s
+  end
+
   test "searching does not match every song by the playlist's own name", %{conn: conn} = ctx do
     {:ok, view, _html} = live(conn, ~p"/library/collections/#{ctx.collection.id}")
     view |> form("#search-form", %{search: "lullabies"}) |> render_change()

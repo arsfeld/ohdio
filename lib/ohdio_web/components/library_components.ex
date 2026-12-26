@@ -12,10 +12,13 @@ defmodule OhdioWeb.LibraryComponents do
   @doc "Search, sort and filters."
   attr :opts, :list, required: true
   attr :counts, :map, required: true
+  attr :ordered, :boolean, default: false, doc: "whether the items have an order of their own"
   slot :inner_block, doc: "more controls for the first row"
 
   def toolbar(assigns) do
-    assigns = assign(assigns, :labels, @labels)
+    sorts = [inserted_at: "Date", title: "Title", author: "Artist"]
+    sorts = if assigns.ordered, do: [{:position, "Order"} | sorts], else: sorts
+    assigns = assign(assigns, labels: @labels, sorts: sorts)
 
     ~H"""
     <div class="space-y-3">
@@ -40,11 +43,11 @@ defmodule OhdioWeb.LibraryComponents do
         </.form>
         <div class="join">
           <button
-            :for={{by, label} <- [inserted_at: "Date", title: "Title", author: "Artist"]}
+            :for={{by, label} <- @sorts}
             id={"sort-#{by}"}
             phx-click="sort"
             phx-value-by={by}
-            class={["join-item btn btn-sm", @opts[:sort_by] == by && "btn-active"]}
+            class={["join-item btn btn-sm", sorted_by?(@opts, by) && "btn-active"]}
           >
             {label}
             <.icon
@@ -343,6 +346,9 @@ defmodule OhdioWeb.LibraryComponents do
 
   defp format_file_size(nil), do: nil
   defp format_file_size(bytes), do: "#{Float.round(bytes / 1_048_576, 1)} MB"
+
+  defp sorted_by?(opts, :position), do: opts[:sort_by] == nil
+  defp sorted_by?(opts, by), do: opts[:sort_by] == by
 
   defp select_box(assigns) do
     ~H"""

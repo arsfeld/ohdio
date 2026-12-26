@@ -38,10 +38,15 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
 
     result =
       with {:collection, listing} <- extract_metadata(url, audiobook),
+           # Deleted while Spotify was asked: importing would bring it back
+           %{} <- Repo.reload(audiobook) || :deleted,
            {:ok, _collection, tracks} <- Library.import_collection(url, listing),
            do: {:tracks, tracks}
 
     case result do
+      :deleted ->
+        {:discard, :resource_not_found}
+
       {:tracks, tracks} ->
         queue_tracks(tracks, audiobook, queue_item)
 

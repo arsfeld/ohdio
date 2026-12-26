@@ -140,7 +140,7 @@ defmodule OhdioWeb.CollectionLive do
           </div>
         </div>
 
-        <.toolbar opts={@opts} counts={@counts} />
+        <.toolbar opts={@opts} counts={@counts} ordered />
         <.selection_bar shown={@shown} selected={@selected} />
 
         <.empty :if={@shown == []} />
