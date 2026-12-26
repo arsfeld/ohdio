@@ -111,10 +111,9 @@ defmodule OhdioWeb.LibraryComponents do
     """
   end
 
-  @doc "One item in a list, with the playlists it is in unless `show_collections` is false."
+  @doc "One item in a list, with the playlists it is in."
   attr :entry, :map, required: true
   attr :selected, :boolean, required: true
-  attr :show_collections, :boolean, default: true
 
   def item_row(assigns) do
     ~H"""
@@ -137,7 +136,7 @@ defmodule OhdioWeb.LibraryComponents do
         </button>
         <p class="truncate text-sm text-base-content/60">
           {@entry.audiobook.author}
-          <span :for={collection <- @entry.collections} :if={@show_collections}>
+          <span :for={collection <- @entry.collections}>
             · <.link
               navigate={~p"/library/collections/#{collection.id}"}
               class="hover:underline"

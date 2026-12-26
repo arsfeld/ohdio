@@ -39,7 +39,11 @@ defmodule Ohdio.Library.Overview do
     }
   end
 
-  @doc "Loads one collection, with its entries in the collection's order."
+  @doc """
+  Loads one collection, with its entries in the collection's order.
+
+  The entries' `collections` are the other ones they are in.
+  """
   def load_collection(id) do
     with {id, ""} <- Integer.parse(to_string(id)),
          %Collection{} = collection <- Repo.get(Collection, id) do
@@ -54,7 +58,7 @@ defmodule Ohdio.Library.Overview do
 
       entries =
         from(a in Audiobook, where: a.id in subquery(ids))
-        |> load_entries(links, collections)
+        |> load_entries(Enum.reject(links, &(&1.collection_id == id)), collections)
         |> Enum.filter(&Map.has_key?(positions, &1.audiobook.id))
         |> Enum.sort_by(&positions[&1.audiobook.id])
         |> Enum.map(&%{&1 | position: elem(positions[&1.audiobook.id], 0)})
