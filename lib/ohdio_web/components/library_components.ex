@@ -147,8 +147,10 @@ defmodule OhdioWeb.LibraryComponents do
         <p :if={@entry.state == :failed && @entry.error} class="text-sm text-error">
           {@entry.error}
         </p>
+        <%!-- Beside the title there is no room for it on a phone --%>
+        <div class="sm:hidden"><.state_badge state={@entry.state} /></div>
       </div>
-      <.state_badge state={@entry.state} />
+      <div class="hidden sm:block"><.state_badge state={@entry.state} /></div>
       <span class="hidden sm:block w-14 text-right text-sm tabular-nums text-base-content/60">
         {format_duration(@entry.audiobook.duration)}
       </span>
@@ -377,7 +379,7 @@ defmodule OhdioWeb.LibraryComponents do
     >
       <.icon name="hero-arrow-down-tray" class="size-4" />
     </a>
-    <span :if={@entry.state != :ready} class="w-6 shrink-0"></span>
+    <span :if={@entry.state != :ready} class="hidden sm:block w-6 shrink-0"></span>
     """
   end
 end
