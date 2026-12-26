@@ -29,3 +29,6 @@ config :phoenix_live_view,
 
 # Configure Oban for testing (disable queues, use manual testing)
 config :ohdio, Oban, testing: :manual, queues: false, plugins: false
+
+# Startup recovery would write to the database outside the SQL sandbox
+config :ohdio, recover_on_start: false

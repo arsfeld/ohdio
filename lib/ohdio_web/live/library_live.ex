@@ -137,7 +137,7 @@ defmodule OhdioWeb.LibraryLive do
       # Create queue items for each selected audiobook
       results =
         Enum.map(selected_audiobooks, fn audiobook ->
-          Downloads.create_queue_item(%{audiobook_id: audiobook.id})
+          Downloads.request_download(audiobook)
         end)
 
       # Count successes and failures

@@ -100,4 +100,4 @@ EXPOSE 4000
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 
 # Run migrations and start the release
-CMD ["/bin/sh", "-c", "/app/bin/ohdio eval 'Ohdio.Release.migrate()' && /app/bin/ohdio start"]
+CMD ["/bin/sh", "-c", "/app/bin/ohdio eval 'Ohdio.Release.migrate()' && exec /app/bin/ohdio start"]

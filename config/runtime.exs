@@ -32,6 +32,12 @@ if config_env() == :prod do
     database: database_path,
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "5")
 
+  # Read here and not in config.exs, which is evaluated when the image is built. The
+  # fallback is a path inside the container, whose files are lost with it.
+  if dir = System.get_env("DOWNLOAD_DIR") || System.get_env("STORAGE_PATH") do
+    config :ohdio, :downloads, output_dir: dir
+  end
+
   # The secret key base is used to sign/encrypt cookies and other secrets.
   # A default value is used in config/dev.exs and config/test.exs but you
   # want to use a different value for prod and you most likely don't want

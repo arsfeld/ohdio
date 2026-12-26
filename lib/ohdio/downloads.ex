@@ -8,6 +8,9 @@ defmodule Ohdio.Downloads do
 
   alias Ohdio.Downloads.QueueItem
   alias Ohdio.Downloads.QueueControl
+  alias Ohdio.Library.Audiobook
+  alias Ohdio.Workers.{DownloadWorker, MetadataExtractWorker}
+  require Logger
 
   @doc """
   Returns the list of queue_items.
@@ -377,13 +380,74 @@ defmodule Ohdio.Downloads do
 
   """
   def retry_queue_item(%QueueItem{} = queue_item) do
+    %{audiobook: audiobook} = Repo.preload(queue_item, :audiobook)
+
     queue_item
-    |> QueueItem.changeset(%{
-      status: :queued,
-      attempts: queue_item.attempts + 1,
-      error_message: nil
-    })
-    |> Repo.update()
+    |> QueueItem.changeset(%{status: :queued, attempts: 0, error_message: nil})
+    |> save_with_job(MetadataExtractWorker.new(%{audiobook_id: audiobook.id, url: audiobook.url}))
+  end
+
+  @doc """
+  Queues an audiobook for download, together with the job that carries it out.
+
+  Pass `job: :download` to skip metadata extraction when the metadata is already known.
+  Returns `{:error, :already_queued}` when the audiobook is waiting or being downloaded.
+  """
+  def request_download(%Audiobook{} = audiobook, opts \\ []) do
+    case Repo.get_by(QueueItem, audiobook_id: audiobook.id) do
+      %QueueItem{status: status} when status in [:queued, :processing] ->
+        {:error, :already_queued}
+
+      existing ->
+        changeset =
+          QueueItem.changeset(existing || %QueueItem{}, %{
+            audiobook_id: audiobook.id,
+            status: :queued,
+            priority: 5,
+            attempts: 0,
+            error_message: nil
+          })
+
+        save_with_job(changeset, fn item ->
+          case Keyword.get(opts, :job, :metadata) do
+            :metadata ->
+              MetadataExtractWorker.new(%{audiobook_id: audiobook.id, url: audiobook.url})
+
+            :download ->
+              DownloadWorker.new(%{queue_item_id: item.id, audiobook_id: audiobook.id})
+          end
+        end)
+    end
+  end
+
+  # An item without a job would stay queued forever, so both are saved or neither is
+  defp save_with_job(changeset, %Ecto.Changeset{} = job),
+    do: save_with_job(changeset, fn _ -> job end)
+
+  defp save_with_job(changeset, build_job) do
+    result =
+      Repo.transaction(fn ->
+        with {:ok, item} <- Repo.insert_or_update(changeset),
+             {:ok, job} <- Oban.insert(build_job.(item)) do
+          Logger.info(
+            "Queue item #{item.id} (audiobook #{item.audiobook_id}) queued as job #{job.id}"
+          )
+
+          item
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+
+    with {:ok, item} <- result do
+      Phoenix.PubSub.broadcast(
+        Ohdio.PubSub,
+        "queue_updates",
+        {:queue_updated, %{action: :queued, queue_item_id: item.id}}
+      )
+
+      {:ok, item}
+    end
   end
 
   @doc """

@@ -1,0 +1,126 @@
+defmodule Ohdio.Workers.SpotifyTest do
+  use Ohdio.DataCase
+  use Oban.Testing, repo: Ohdio.Repo
+
+  import Ohdio.{DownloadsFixtures, LibraryFixtures}
+
+  alias Ohdio.{Downloads, FakeTools, Library}
+  alias Ohdio.Library.Audiobook
+  alias Ohdio.Workers.{DownloadWorker, MetadataExtractWorker}
+
+  @playlist "https://open.spotify.com/playlist/abc"
+
+  # spotdl save URL --save-file FILE ...
+  @save ~S"""
+  cat > "$4" <<'JSON'
+  [{"name":"One","artist":"A","duration":10,"cover_url":"https://c/1","url":"https://open.spotify.com/track/1"},
+   {"name":"Gone","artist":"A","duration":10,"cover_url":null,"url":null},
+   {"name":"Two","artist":"B","duration":20,"cover_url":"https://c/2","url":"https://open.spotify.com/track/2"}]
+  JSON
+  """
+
+  # spotdl download URL --output TEMPLATE ...
+  @download ~S"""
+  out=$(echo "$4" | sed 's/{output-ext}/mp3/')
+  echo "$2" > "$out"
+  """
+
+  defp playlist do
+    audiobook = audiobook_fixture(%{url: @playlist, title: "Spotify playlist"})
+    {audiobook, queue_item_fixture(%{audiobook_id: audiobook.id})}
+  end
+
+  defp run_metadata(audiobook, opts \\ []) do
+    perform_job(MetadataExtractWorker, %{audiobook_id: audiobook.id, url: audiobook.url}, opts)
+  end
+
+  test "a playlist becomes one queued download per track" do
+    FakeTools.install(@save)
+    {audiobook, _item} = playlist()
+
+    assert {:ok, _} = run_metadata(audiobook)
+
+    refute Repo.get(Audiobook, audiobook.id)
+    items = Downloads.list_queue_items_filtered(status: :queued)
+    assert Enum.sort(Enum.map(items, & &1.audiobook.title)) == ["One", "Two"]
+    assert length(all_enqueued(worker: DownloadWorker)) == 2
+  end
+
+  test "a playlist leaves tracks that are already downloaded alone" do
+    downloads = FakeTools.install(@save)
+    File.mkdir_p!(downloads)
+    file = Path.join(downloads, "one.mp3")
+    File.write!(file, "x")
+
+    audiobook_fixture(%{
+      url: "https://open.spotify.com/track/1",
+      status: :completed,
+      file_path: file
+    })
+
+    {audiobook, _item} = playlist()
+    assert {:ok, _} = run_metadata(audiobook)
+    assert [%{audiobook: %{title: "Two"}}] = Downloads.list_queue_items_filtered([])
+  end
+
+  test "a download job for a playlist hands over to the metadata worker" do
+    {audiobook, item} = playlist()
+
+    assert :ok =
+             perform_job(DownloadWorker, %{queue_item_id: item.id, audiobook_id: audiobook.id})
+
+    assert Downloads.get_queue_item!(item.id).status == :queued
+    assert_enqueued(worker: MetadataExtractWorker, args: %{audiobook_id: audiobook.id})
+  end
+
+  test "tracks with the same title each get their own file" do
+    downloads = FakeTools.install(@download)
+
+    paths =
+      for n <- 1..2 do
+        track =
+          audiobook_fixture(%{title: "Intro", url: "https://open.spotify.com/track/#{n}"})
+
+        item = queue_item_fixture(%{audiobook_id: track.id})
+
+        assert {:ok, _} =
+                 perform_job(DownloadWorker, %{queue_item_id: item.id, audiobook_id: track.id})
+
+        path = Library.get_audiobook!(track.id).file_path
+        assert Path.dirname(path) == downloads
+        assert File.read!(path) == track.url <> "\n"
+        path
+      end
+
+    assert length(Enum.uniq(paths)) == 2
+  end
+
+  test "a failed metadata attempt stays queued until the last one" do
+    FakeTools.install("exit 1")
+    {audiobook, item} = playlist()
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, _} = run_metadata(audiobook, attempt: 1)
+      assert Downloads.get_queue_item!(item.id).status == :queued
+      assert {:error, _} = run_metadata(audiobook, attempt: 3)
+      assert Downloads.get_queue_item!(item.id).status == :failed
+    end)
+  end
+
+  test "an item whose file already exists is completed instead of left queued" do
+    downloads =
+      FakeTools.install(
+        ~S(echo '[{"name":"One","artist":"A","duration":10,"url":"https://open.spotify.com/track/1"}]' > "$4")
+      )
+
+    File.mkdir_p!(downloads)
+    file = Path.join(downloads, "one.mp3")
+    File.write!(file, "x")
+    track = audiobook_fixture(%{url: "https://open.spotify.com/track/1", file_path: file})
+    item = queue_item_fixture(%{audiobook_id: track.id})
+
+    assert {:ok, _} = run_metadata(track)
+    assert Downloads.get_queue_item!(item.id).status == :completed
+    refute_enqueued(worker: DownloadWorker)
+  end
+end

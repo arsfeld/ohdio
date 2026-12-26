@@ -11,7 +11,7 @@ defmodule Ohdio.Workers.DownloadWorker do
   """
   use Oban.Worker, queue: :downloads, max_attempts: 3
 
-  alias Ohdio.{Library, Downloads, Scraper, Repo}
+  alias Ohdio.{Command, Library, Downloads, Scraper, Repo}
   require Logger
 
   # Configuration is fetched at runtime to support environment variables
@@ -33,12 +33,18 @@ defmodule Ohdio.Workers.DownloadWorker do
     # If not, discard the job (they may have been deleted by user)
     with {:ok, queue_item} <- fetch_queue_item(queue_item_id),
          {:ok, audiobook} <- fetch_audiobook(audiobook_id) do
-      # Check if queue is paused
-      if Downloads.paused?() do
-        # Snooze the job to retry later
-        {:snooze, 60}
-      else
-        process_download(queue_item, audiobook)
+      cond do
+        # A playlist has no single file: the metadata worker splits it into tracks
+        Scraper.detect_url_type(audiobook.url) in [:spotify_playlist, :spotify_album] ->
+          {:ok, _} = Downloads.retry_queue_item(queue_item)
+          :ok
+
+        Downloads.paused?() ->
+          Logger.info("[audiobook #{audiobook_id}] queue is paused, trying again in 60s")
+          {:snooze, 60}
+
+        true ->
+          process_download(queue_item, audiobook)
       end
     else
       {:error, :not_found, resource} ->
@@ -85,10 +91,11 @@ defmodule Ohdio.Workers.DownloadWorker do
   end
 
   defp perform_download(queue_item, audiobook) do
-    # Sanitize filename - ASCII only to avoid encoding issues
+    # Sanitize filename - ASCII only to avoid encoding issues. The id keeps apart
+    # audiobooks with the same title, which would otherwise reuse each other's file
     sanitized_title = sanitize_filename(audiobook.title)
 
-    output_path = Path.join(download_dir(), "#{sanitized_title}.mp3")
+    output_path = Path.join(download_dir(), "#{sanitized_title}_#{audiobook.id}.mp3")
 
     # Download with yt-dlp
     case download_audiobook(audiobook.url, output_path, audiobook.id) do
@@ -235,12 +242,14 @@ defmodule Ohdio.Workers.DownloadWorker do
         "--extract-audio",
         "--audio-format",
         "mp3",
+        # One progress line every 10 seconds
+        "--newline",
+        "--progress-delta",
+        "10",
         download_url
       ]
 
-      Logger.info("Starting download: yt-dlp #{Enum.join(args, " ")}")
-
-      case System.cmd("yt-dlp", args, stderr_to_stdout: true) do
+      case Command.run("yt-dlp", args, label: "audiobook #{audiobook_id}") do
         {_output, 0} ->
           # yt-dlp might add extension, find the actual file
           actual_path =
@@ -258,8 +267,7 @@ defmodule Ohdio.Workers.DownloadWorker do
             {:error, :file_not_found}
           end
 
-        {error, code} ->
-          Logger.error("yt-dlp download failed (exit #{code}): #{error}")
+        {_output, _code} ->
           {:error, :download_failed}
       end
     end
@@ -287,65 +295,32 @@ defmodule Ohdio.Workers.DownloadWorker do
 
       {:error, :invalid_arguments}
     else
-      # spotdl downloads to current directory, so we need to specify the output directory
-      output_dir = Path.dirname(output_path)
-
       # spotdl arguments
       args = [
         "download",
         spotify_url,
         "--output",
-        output_dir,
+        # spotdl fills in the extension itself
+        Path.rootname(output_path) <> ".{output-ext}",
         "--format",
         "mp3",
         "--bitrate",
-        "320k"
+        "320k",
+        "--simple-tui"
       ]
 
-      Logger.info("Starting Spotify download: spotdl #{Enum.join(args, " ")}")
-
-      case System.cmd("spotdl", args, stderr_to_stdout: true) do
-        {output, 0} ->
-          Logger.info("spotdl output: #{output}")
+      case Command.run("spotdl", args, label: "audiobook #{audiobook_id}") do
+        {_output, 0} ->
           broadcast_progress(audiobook_id, :downloading, 50)
 
-          # spotdl creates files with naming pattern: "Artist - Song.mp3"
-          # Find the downloaded files in the output directory
-          case find_latest_files_in_directory(output_dir, ".mp3") do
-            {:ok, [file | _rest]} ->
-              # For now, return the first file (single track or first track of playlist/album)
-              # TODO: In the future, we could handle multiple files better
-              {:ok, file}
+          # spotdl also exits with 0 when it finds no match for the track
+          if File.exists?(output_path),
+            do: {:ok, output_path},
+            else: {:error, :spotify_no_results}
 
-            {:ok, []} ->
-              Logger.error("No MP3 files found after spotdl download")
-              {:error, :file_not_found}
-
-            {:error, reason} ->
-              Logger.error("Failed to find downloaded files: #{inspect(reason)}")
-              {:error, :file_not_found}
-          end
-
-        {error, code} ->
-          Logger.error("spotdl download failed (exit #{code}): #{error}")
+        {_output, _code} ->
           {:error, :download_failed}
       end
-    end
-  end
-
-  defp find_latest_files_in_directory(directory, extension) do
-    try do
-      files =
-        File.ls!(directory)
-        |> Enum.filter(&String.ends_with?(&1, extension))
-        |> Enum.map(&Path.join(directory, &1))
-        |> Enum.sort_by(&File.stat!(&1).mtime, :desc)
-
-      {:ok, files}
-    rescue
-      e ->
-        Logger.error("Error listing files in #{directory}: #{inspect(e)}")
-        {:error, :directory_read_error}
     end
   end
 
@@ -353,6 +328,8 @@ defmodule Ohdio.Workers.DownloadWorker do
     temp_path = file_path <> ".tmp.mp3"
 
     args = [
+      # Replace a leftover from an interrupted run instead of asking about it
+      "-y",
       "-i",
       file_path,
       "-metadata",
@@ -369,15 +346,16 @@ defmodule Ohdio.Workers.DownloadWorker do
     # Log with sanitized title to avoid JSON encoding issues with emoji
     Logger.info("Embedding metadata for: #{sanitize_for_logging(audiobook.title)}")
 
-    case System.cmd("ffmpeg", args, stderr_to_stdout: true) do
+    case Command.run("ffmpeg", ["-hide_banner", "-nostats" | args],
+           label: "audiobook #{audiobook.id}"
+         ) do
       {_output, 0} ->
         # Replace original with metadata-embedded version
         File.rm!(file_path)
         File.rename!(temp_path, file_path)
         :ok
 
-      {error, code} ->
-        Logger.error("FFmpeg metadata embedding failed (exit #{code}): #{error}")
+      {_output, _code} ->
         # Clean up temp file if it exists
         File.rm(temp_path)
         {:error, :metadata_embed_failed}

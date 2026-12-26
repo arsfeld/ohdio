@@ -7,14 +7,19 @@ defmodule Ohdio.Application do
 
   @impl true
   def start(_type, _args) do
+    # Log every job's start, finish, duration and failure
+    Oban.Telemetry.attach_default_logger(encode: false, events: [:job, :queue])
+
     children = [
       OhdioWeb.Telemetry,
       Ohdio.Repo,
       {Ecto.Migrator,
        repos: Application.fetch_env!(:ohdio, :ecto_repos), skip: skip_migrations?()},
-      {Oban, Application.fetch_env!(:ohdio, Oban)},
       {DNSCluster, query: Application.get_env(:ohdio, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Ohdio.PubSub},
+      {Ohdio.Downloads.Recovery, :rescue},
+      {Oban, Application.fetch_env!(:ohdio, Oban)},
+      {Ohdio.Downloads.Recovery, :enqueue},
       # Rate limiter for HTTP requests
       Ohdio.Scraper.RateLimiter,
       # Start to serve requests, typically the last entry
