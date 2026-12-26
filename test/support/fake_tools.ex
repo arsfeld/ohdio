@@ -1,18 +1,18 @@
 defmodule Ohdio.FakeTools do
   @moduledoc """
-  Puts fake `spotdl` and `ffmpeg` executables first on the PATH and points downloads at a
+  Puts fake `python3` (for `priv/spotify.py`) and `ffmpeg` executables first on the PATH and points downloads at a
   temporary directory. Only for tests that are not async: the PATH is global.
   """
 
   import ExUnit.Callbacks
 
-  def install(spotdl_script) do
+  def install(python_script) do
     dir = Path.join(System.tmp_dir!(), "ohdio_fake_#{System.unique_integer([:positive])}")
     bin = Path.join(dir, "bin")
     downloads = Path.join(dir, "downloads")
     File.mkdir_p!(bin)
 
-    write_script(bin, "spotdl", spotdl_script)
+    write_script(bin, "python3", python_script)
     # ffmpeg -hide_banner -nostats -y -i INPUT ... OUTPUT
     write_script(bin, "ffmpeg", ~S(for last; do :; done; cp "$5" "$last"))
 

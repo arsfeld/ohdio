@@ -10,20 +10,16 @@ defmodule Ohdio.Workers.SpotifyTest do
 
   @playlist "https://open.spotify.com/playlist/abc"
 
-  # spotdl save URL --save-file FILE ...
+  # python3 spotify.py list URL FILE
   @save ~S"""
   cat > "$4" <<'JSON'
   [{"name":"One","artist":"A","duration":10,"cover_url":"https://c/1","url":"https://open.spotify.com/track/1"},
-   {"name":"Gone","artist":"A","duration":10,"cover_url":null,"url":null},
    {"name":"Two","artist":"B","duration":20,"cover_url":"https://c/2","url":"https://open.spotify.com/track/2"}]
   JSON
   """
 
-  # spotdl download URL --output TEMPLATE ...
-  @download ~S"""
-  out=$(echo "$4" | sed 's/{output-ext}/mp3/')
-  echo "$2" > "$out"
-  """
+  # python3 spotify.py download SONG_FILE OUTPUT
+  @download ~S(cp "$3" "$4")
 
   defp playlist do
     audiobook = audiobook_fixture(%{url: @playlist, title: "Spotify playlist"})
@@ -43,7 +39,8 @@ defmodule Ohdio.Workers.SpotifyTest do
     refute Repo.get(Audiobook, audiobook.id)
     items = Downloads.list_queue_items_filtered(status: :queued)
     assert Enum.sort(Enum.map(items, & &1.audiobook.title)) == ["One", "Two"]
-    assert length(all_enqueued(worker: DownloadWorker)) == 2
+    songs = for job <- all_enqueued(worker: DownloadWorker), do: job.args["song"]["name"]
+    assert Enum.sort(songs) == ["One", "Two"]
   end
 
   test "a playlist leaves tracks that are already downloaded alone" do
@@ -84,15 +81,31 @@ defmodule Ohdio.Workers.SpotifyTest do
         item = queue_item_fixture(%{audiobook_id: track.id})
 
         assert {:ok, _} =
-                 perform_job(DownloadWorker, %{queue_item_id: item.id, audiobook_id: track.id})
+                 perform_job(DownloadWorker, %{
+                   queue_item_id: item.id,
+                   audiobook_id: track.id,
+                   song: %{url: track.url}
+                 })
 
         path = Library.get_audiobook!(track.id).file_path
         assert Path.dirname(path) == downloads
-        assert File.read!(path) == track.url <> "\n"
+        assert Jason.decode!(File.read!(path)) == %{"url" => track.url}
         path
       end
 
     assert length(Enum.uniq(paths)) == 2
+  end
+
+  test "a single track is downloaded with the details that were looked up" do
+    FakeTools.install(
+      ~S(echo '[{"name":"One","artist":"A","duration":10,"url":"https://open.spotify.com/track/1"}]' > "$4")
+    )
+
+    track = audiobook_fixture(%{url: "https://open.spotify.com/track/1"})
+    queue_item_fixture(%{audiobook_id: track.id})
+
+    assert {:ok, _} = run_metadata(track)
+    assert [%{args: %{"song" => %{"name" => "One"}}}] = all_enqueued(worker: DownloadWorker)
   end
 
   test "a failed metadata attempt stays queued until the last one" do

@@ -11,7 +11,7 @@ defmodule Ohdio.Workers.DownloadWorker do
   """
   use Oban.Worker, queue: :downloads, max_attempts: 3
 
-  alias Ohdio.{Command, Library, Downloads, Scraper, Repo}
+  alias Ohdio.{Command, Library, Downloads, Scraper, Repo, Spotify}
   require Logger
 
   # Configuration is fetched at runtime to support environment variables
@@ -27,15 +27,17 @@ defmodule Ohdio.Workers.DownloadWorker do
 
   @impl Oban.Worker
   def perform(%Oban.Job{
-        args: %{"queue_item_id" => queue_item_id, "audiobook_id" => audiobook_id}
+        args: %{"queue_item_id" => queue_item_id, "audiobook_id" => audiobook_id} = args
       }) do
+    song = args["song"]
+
     # Check if queue item and audiobook still exist
     # If not, discard the job (they may have been deleted by user)
     with {:ok, queue_item} <- fetch_queue_item(queue_item_id),
          {:ok, audiobook} <- fetch_audiobook(audiobook_id) do
       cond do
-        # A playlist has no single file: the metadata worker splits it into tracks
-        Scraper.detect_url_type(audiobook.url) in [:spotify_playlist, :spotify_album] ->
+        # The metadata worker looks up the song, and splits a playlist into its songs
+        Spotify.url?(audiobook.url) and song == nil ->
           {:ok, _} = Downloads.retry_queue_item(queue_item)
           :ok
 
@@ -44,7 +46,7 @@ defmodule Ohdio.Workers.DownloadWorker do
           {:snooze, 60}
 
         true ->
-          process_download(queue_item, audiobook)
+          process_download(queue_item, audiobook, song)
       end
     else
       {:error, :not_found, resource} ->
@@ -70,7 +72,7 @@ defmodule Ohdio.Workers.DownloadWorker do
     end
   end
 
-  defp process_download(queue_item, audiobook) do
+  defp process_download(queue_item, audiobook, song) do
     # Update statuses
     Downloads.update_queue_item(queue_item, %{status: :processing})
     Library.update_audiobook(audiobook, %{status: :downloading})
@@ -81,7 +83,7 @@ defmodule Ohdio.Workers.DownloadWorker do
     # Validate download directory and disk space
     case validate_download_prerequisites(download_dir()) do
       :ok ->
-        perform_download(queue_item, audiobook)
+        perform_download(queue_item, audiobook, song)
 
       {:error, reason} ->
         error_msg = format_error_message(reason)
@@ -90,7 +92,7 @@ defmodule Ohdio.Workers.DownloadWorker do
     end
   end
 
-  defp perform_download(queue_item, audiobook) do
+  defp perform_download(queue_item, audiobook, song) do
     # Sanitize filename - ASCII only to avoid encoding issues. The id keeps apart
     # audiobooks with the same title, which would otherwise reuse each other's file
     sanitized_title = sanitize_filename(audiobook.title)
@@ -98,10 +100,10 @@ defmodule Ohdio.Workers.DownloadWorker do
     output_path = Path.join(download_dir(), "#{sanitized_title}_#{audiobook.id}.mp3")
 
     # Download with yt-dlp
-    case download_audiobook(audiobook.url, output_path, audiobook.id) do
+    case download_audiobook(audiobook.url, output_path, audiobook.id, song) do
       {:ok, final_path} ->
-        # Embed metadata with FFmpeg
-        case embed_metadata(final_path, audiobook) do
+        # Embed metadata with FFmpeg. Songs arrive with their tags and cover
+        case if(song, do: :ok, else: embed_metadata(final_path, audiobook)) do
           :ok ->
             file_size = File.stat!(final_path).size
 
@@ -181,13 +183,12 @@ defmodule Ohdio.Workers.DownloadWorker do
 
   defp sanitize_for_logging(nil), do: ""
 
-  defp download_audiobook(url, output_path, audiobook_id) do
+  defp download_audiobook(url, output_path, audiobook_id, song) do
     url_type = Scraper.detect_url_type(url)
     Logger.debug("Detected URL type: #{inspect(url_type)} for #{url}")
 
-    # Handle Spotify URLs with spotdl
-    if url_type in [:spotify_track, :spotify_playlist, :spotify_album] do
-      execute_spotdl_download(url, output_path, audiobook_id)
+    if song do
+      execute_spotify_download(song, output_path, audiobook_id)
     else
       # For OHdio URLs, extract the actual m3u8 playlist URL first
       with {:ok, download_url} <- resolve_download_url(url, url_type) do
@@ -286,41 +287,23 @@ defmodule Ohdio.Workers.DownloadWorker do
     end
   end
 
-  defp execute_spotdl_download(spotify_url, output_path, audiobook_id) do
-    # Validate inputs are strings
-    unless is_binary(spotify_url) and is_binary(output_path) do
-      Logger.error(
-        "Invalid arguments for spotdl: spotify_url=#{inspect(spotify_url)}, output_path=#{inspect(output_path)}"
-      )
+  defp execute_spotify_download(song, output_path, audiobook_id) do
+    song_file = Path.join(System.tmp_dir!(), "ohdio_song_#{audiobook_id}.json")
+    File.write!(song_file, Jason.encode!(song))
 
-      {:error, :invalid_arguments}
-    else
-      # spotdl arguments
-      args = [
-        "download",
-        spotify_url,
-        "--output",
-        # spotdl fills in the extension itself
-        Path.rootname(output_path) <> ".{output-ext}",
-        "--format",
-        "mp3",
-        "--bitrate",
-        "320k",
-        "--simple-tui"
-      ]
-
-      case Command.run("spotdl", args, label: "audiobook #{audiobook_id}") do
+    try do
+      case Command.run("python3", [Spotify.script(), "download", song_file, output_path],
+             label: "audiobook #{audiobook_id}"
+           ) do
         {_output, 0} ->
           broadcast_progress(audiobook_id, :downloading, 50)
-
-          # spotdl also exits with 0 when it finds no match for the track
-          if File.exists?(output_path),
-            do: {:ok, output_path},
-            else: {:error, :spotify_no_results}
+          {:ok, output_path}
 
         {_output, _code} ->
-          {:error, :download_failed}
+          {:error, :spotify_download_failed}
       end
+    after
+      File.rm(song_file)
     end
   end
 
@@ -528,10 +511,7 @@ defmodule Ohdio.Workers.DownloadWorker do
         "Failed to read download directory after completion"
 
       :spotify_download_failed ->
-        "Spotify download failed - the track may be region-locked, require premium access, or not be available on YouTube Music"
-
-      :spotify_no_results ->
-        "No matching tracks found on YouTube Music for this Spotify URL"
+        "The song could not be downloaded from YouTube Music, or has no match there"
 
       :record_update_failed ->
         "Failed to update database records after successful download"

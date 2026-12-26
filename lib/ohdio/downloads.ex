@@ -390,7 +390,8 @@ defmodule Ohdio.Downloads do
   @doc """
   Queues an audiobook for download, together with the job that carries it out.
 
-  Pass `job: :download` to skip metadata extraction when the metadata is already known.
+  Pass `:song`, as listed by `priv/spotify.py`, to skip metadata extraction for a Spotify
+  track whose details are already known.
   Returns `{:error, :already_queued}` when the audiobook is waiting or being downloaded.
   """
   def request_download(%Audiobook{} = audiobook, opts \\ []) do
@@ -409,12 +410,16 @@ defmodule Ohdio.Downloads do
           })
 
         save_with_job(changeset, fn item ->
-          case Keyword.get(opts, :job, :metadata) do
-            :metadata ->
+          case Keyword.get(opts, :song) do
+            nil ->
               MetadataExtractWorker.new(%{audiobook_id: audiobook.id, url: audiobook.url})
 
-            :download ->
-              DownloadWorker.new(%{queue_item_id: item.id, audiobook_id: audiobook.id})
+            song ->
+              DownloadWorker.new(%{
+                queue_item_id: item.id,
+                audiobook_id: audiobook.id,
+                song: song
+              })
           end
         end)
     end

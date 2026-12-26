@@ -12,9 +12,13 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
   """
   use Oban.Worker, queue: :metadata, max_attempts: 3
 
-  alias Ohdio.{Command, Library, Scraper, Downloads, Repo}
+  alias Ohdio.{Command, Library, Scraper, Downloads, Repo, Spotify}
   alias Ohdio.Workers.DownloadWorker
   require Logger
+
+  # A site that refuses requests needs longer than Oban's default of some 20 seconds
+  @impl Oban.Worker
+  def backoff(%Oban.Job{attempt: attempt}), do: 120 * attempt * attempt
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"audiobook_id" => audiobook_id, "url" => url}} = job) do
@@ -22,11 +26,16 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
     # Get existing queue item (created when URL was submitted)
     queue_item = Repo.get_by(Downloads.QueueItem, audiobook_id: audiobook_id)
 
-    case extract_metadata(url, audiobook) do
+    # Only Spotify returns a song, which its download needs
+    result =
+      with {:ok, updated_audiobook} <- extract_metadata(url, audiobook),
+           do: {:ok, updated_audiobook, nil}
+
+    case result do
       {:tracks, tracks} ->
         queue_tracks(tracks, audiobook, queue_item)
 
-      {:ok, updated_audiobook} ->
+      {:ok, updated_audiobook, song} ->
         # Ensure queue item exists (fallback for legacy jobs or category scrapes)
         queue_item =
           case queue_item do
@@ -62,6 +71,7 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
           true ->
             {:ok, _job} =
               %{queue_item_id: queue_item.id, audiobook_id: updated_audiobook.id}
+              |> Map.merge(if song, do: %{song: song}, else: %{})
               |> DownloadWorker.new()
               |> Oban.insert()
         end
@@ -87,14 +97,10 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
   end
 
   defp queue_tracks(tracks, collection, queue_item) do
-    # Spotify lists removed tracks without a URL
-    {tracks, unavailable} = Enum.split_with(tracks, & &1["url"])
-
     queued = Enum.count(tracks, &queue_track/1)
 
     Logger.info(
-      "[audiobook #{collection.id}] #{collection.url}: queued #{queued} of #{length(tracks)} " <>
-        "tracks, #{length(unavailable)} unavailable"
+      "[audiobook #{collection.id}] #{collection.url}: queued #{queued} of #{length(tracks)} tracks"
     )
 
     # The tracks replace the entry that stood for the whole collection
@@ -110,7 +116,7 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
       Repo.get_by(Library.Audiobook, url: track["url"]) || create_track_audiobook(track)
 
     downloaded? = audiobook.file_path != nil and File.exists?(audiobook.file_path)
-    not downloaded? and match?({:ok, _}, Downloads.request_download(audiobook, job: :download))
+    not downloaded? and match?({:ok, _}, Downloads.request_download(audiobook, song: track))
   end
 
   defp create_track_audiobook(track) do
@@ -171,47 +177,29 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
   end
 
   defp extract_spotify_metadata(url, audiobook) do
-    collection? = Scraper.detect_url_type(url) in [:spotify_playlist, :spotify_album]
-
-    # Create a temp file for spotdl output
-    temp_file = Path.join(System.tmp_dir!(), "spotdl_#{audiobook.id}.spotdl")
+    temp_file = Path.join(System.tmp_dir!(), "ohdio_songs_#{audiobook.id}.json")
 
     try do
-      case Command.run("spotdl", ["save", url, "--save-file", temp_file, "--simple-tui"],
-             label: "audiobook #{audiobook.id}"
-           ) do
-        {_output, 0} ->
-          case File.read(temp_file) do
-            {:ok, content} ->
-              case Jason.decode(content) do
-                {:ok, [_ | _] = tracks} when collection? ->
-                  {:tracks, tracks}
+      with {_output, 0} <-
+             Command.run("python3", [Spotify.script(), "list", url, temp_file],
+               label: "audiobook #{audiobook.id}"
+             ),
+           {:ok, [first | _] = songs} <- temp_file |> File.read!() |> Jason.decode() do
+        if Spotify.collection?(url) do
+          {:tracks, songs}
+        else
+          {:ok, updated} =
+            Library.update_audiobook(audiobook, %{
+              title: first["name"] || audiobook.title,
+              author: first["artist"] || audiobook.author,
+              duration: first["duration"],
+              cover_image_url: first["cover_url"] || audiobook.cover_image_url
+            })
 
-                {:ok, [first_track | _]} ->
-                  Library.update_audiobook(audiobook, %{
-                    title: first_track["name"] || audiobook.title,
-                    author: first_track["artist"] || audiobook.author,
-                    duration: first_track["duration"],
-                    cover_image_url: first_track["cover_url"] || audiobook.cover_image_url
-                  })
-
-                {:ok, []} ->
-                  Logger.error("spotdl returned empty track list for #{url}")
-                  {:error, :spotify_no_tracks}
-
-                {:error, decode_error} ->
-                  Logger.error("Failed to parse spotdl output: #{inspect(decode_error)}")
-                  {:error, :spotify_parse_failed}
-              end
-
-            {:error, read_error} ->
-              Logger.error("Failed to read spotdl output file: #{inspect(read_error)}")
-              {:error, :spotify_read_failed}
-          end
-
-        {_output, code} ->
-          Logger.error("spotdl metadata extraction failed for #{url} (exit #{code})")
-          {:error, :spotify_failed}
+          {:ok, updated, first}
+        end
+      else
+        _ -> {:error, :spotify_failed}
       end
     after
       File.rm(temp_file)
