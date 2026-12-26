@@ -34,8 +34,9 @@ defmodule OhdioWeb.CollectionLiveTest do
   # Two more songs with files, around the ones without
   defp add_ready(ctx, titles) do
     for {title, position} <- Enum.with_index(titles, 4) do
-      song =
-        audiobook_fixture(%{title: title, status: :completed, file_path: ctx.ready.file_path})
+      path = Path.join(ctx.tmp_dir, "#{title}.mp3")
+      File.write!(path, "x")
+      song = audiobook_fixture(%{title: title, status: :completed, file_path: path})
 
       Ohdio.Repo.insert!(%Ohdio.Library.CollectionItem{
         collection_id: ctx.collection.id,
