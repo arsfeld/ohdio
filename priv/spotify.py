@@ -17,7 +17,7 @@ from pathlib import Path
 from spotdl.types.album import Album
 from spotdl.types.playlist import Playlist
 from spotdl.types.song import Song
-from spotdl.utils.config import DEFAULT_CONFIG
+from spotdl.utils.config import DEFAULT_CONFIG, get_spotdl_path
 from spotdl.utils.spotify import SpotifyClient
 
 
@@ -58,6 +58,9 @@ def download(song_file, out):
     # Tags that cannot be written as None
     for key in ("publisher", "date", "isrc"):
         song[key] = song.get(key) or ""
+
+    # spotdl fails if another download creates this folder at the same moment
+    (get_spotdl_path() / "temp").mkdir(exist_ok=True)
 
     downloader = Downloader(
         {

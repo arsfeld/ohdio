@@ -96,6 +96,46 @@ defmodule Ohdio.Workers.SpotifyTest do
     assert length(Enum.uniq(paths)) == 2
   end
 
+  test "downloading an item again saves how it ended" do
+    for {script, before, ending} <- [
+          {@download, :completed, :completed},
+          {"exit 1", :failed, :failed}
+        ] do
+      FakeTools.install(script)
+
+      track =
+        audiobook_fixture(%{url: "https://open.spotify.com/track/#{ending}", status: before})
+
+      item = queue_item_fixture(%{audiobook_id: track.id, max_attempts: 1})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        perform_job(DownloadWorker, %{
+          queue_item_id: item.id,
+          audiobook_id: track.id,
+          song: %{url: track.url}
+        })
+      end)
+
+      assert Library.get_audiobook!(track.id).status == ending
+      assert Downloads.get_queue_item!(item.id).status == ending
+    end
+  end
+
+  test "an item without an author can be downloaded" do
+    FakeTools.install(@download)
+    track = audiobook_fixture(%{url: "https://open.spotify.com/track/1", author: nil})
+    item = queue_item_fixture(%{audiobook_id: track.id})
+
+    assert {:ok, _} =
+             perform_job(DownloadWorker, %{
+               queue_item_id: item.id,
+               audiobook_id: track.id,
+               song: %{url: track.url}
+             })
+
+    assert %{status: :completed, author: "Unknown"} = Library.get_audiobook!(track.id)
+  end
+
   test "a single track is downloaded with the details that were looked up" do
     FakeTools.install(
       ~S(echo '[{"name":"One","artist":"A","duration":10,"url":"https://open.spotify.com/track/1"}]' > "$4")

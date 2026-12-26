@@ -73,9 +73,15 @@ defmodule Ohdio.Workers.DownloadWorker do
   end
 
   defp process_download(queue_item, audiobook, song) do
-    # Update statuses
-    Downloads.update_queue_item(queue_item, %{status: :processing})
-    Library.update_audiobook(audiobook, %{status: :downloading})
+    # Keep the updated records: against the old ones, going back to the status they
+    # were read with (downloading a completed item again) is no change and is not saved
+    {:ok, queue_item} = Downloads.update_queue_item(queue_item, %{status: :processing})
+
+    # Every status but pending needs an author
+    author = if audiobook.author in [nil, ""], do: "Unknown", else: audiobook.author
+
+    {:ok, audiobook} =
+      Library.update_audiobook(audiobook, %{status: :downloading, author: author})
 
     # Broadcast progress
     broadcast_progress(audiobook.id, :started, 0)
@@ -109,19 +115,11 @@ defmodule Ohdio.Workers.DownloadWorker do
 
             # Update both records atomically - audiobook first, then queue item
             # Use a transaction to ensure consistency
-            # Include default author if missing (required for non-pending status)
             update_attrs = %{
               status: :completed,
               file_path: final_path,
               file_size: file_size
             }
-
-            update_attrs =
-              if is_nil(audiobook.author) or audiobook.author == "" do
-                Map.put(update_attrs, :author, "Unknown")
-              else
-                update_attrs
-              end
 
             result =
               Repo.transaction(fn ->
