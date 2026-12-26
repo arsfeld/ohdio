@@ -138,4 +138,38 @@ defmodule OhdioWeb.FileControllerTest do
       assert json_response(conn, 404)["error"] == "Cover image not found"
     end
   end
+
+  describe "collection_zip/2" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir} do
+      path = Path.join(dir, "a.mp3")
+      File.write!(path, "x")
+      audiobook = Ohdio.LibraryFixtures.audiobook_fixture(%{status: :completed, file_path: path})
+      %{audiobook: audiobook}
+    end
+
+    test "sends a zip named after the playlist", %{conn: conn, audiobook: audiobook} do
+      collection =
+        Ohdio.LibraryFixtures.collection_fixture(%{title: "Bébé \"1\""}, [audiobook])
+
+      conn = get(conn, ~p"/files/collections/#{collection.id}/zip")
+
+      assert {:ok, [_]} = :zip.unzip(response(conn, 200), [:memory])
+      assert get_resp_header(conn, "content-type") == ["application/zip"]
+
+      assert get_resp_header(conn, "content-disposition") == [
+               ~s(attachment; filename="Bebe 1.zip"; filename*=UTF-8''B%C3%A9b%C3%A9%201.zip)
+             ]
+    end
+
+    test "answers 404 when there is nothing to send", %{conn: conn} do
+      lost = Ohdio.LibraryFixtures.audiobook_fixture(%{status: :completed})
+      collection = Ohdio.LibraryFixtures.collection_fixture([lost])
+
+      for id <- [collection.id, 999, "abc"] do
+        assert conn |> get("/files/collections/#{id}/zip") |> json_response(404)
+      end
+    end
+  end
 end

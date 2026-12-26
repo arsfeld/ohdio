@@ -81,6 +81,16 @@ defmodule OhdioWeb.CollectionLiveTest do
     refute File.exists?(ctx.ready.file_path)
   end
 
+  test "offers a zip while there are songs to put in it", %{conn: conn} = ctx do
+    {:ok, view, _html} = live(conn, ~p"/library/collections/#{ctx.collection.id}")
+    zip = "a[href='/files/collections/#{ctx.collection.id}/zip']"
+    assert has_element?(view, zip, "Download zip (1 song)")
+
+    Library.delete_items([ctx.ready.id])
+    send(view.pid, :refresh)
+    refute has_element?(view, zip)
+  end
+
   test "searching does not match every song by the playlist's own name", %{conn: conn} = ctx do
     {:ok, view, _html} = live(conn, ~p"/library/collections/#{ctx.collection.id}")
     view |> form("#search-form", %{search: "lullabies"}) |> render_change()

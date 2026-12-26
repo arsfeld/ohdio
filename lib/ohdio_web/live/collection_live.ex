@@ -95,6 +95,15 @@ defmodule OhdioWeb.CollectionLive do
             <h1 class="text-xl sm:text-2xl font-bold">{@collection.title}</h1>
             <p class="text-sm text-base-content/60">{progress_text(@counts)}</p>
             <div class="flex gap-2 flex-wrap">
+              <a
+                :if={@counts.ready > 0}
+                href={~p"/files/collections/#{@collection.id}/zip"}
+                download
+                class="btn btn-sm btn-primary"
+              >
+                <.icon name="hero-arrow-down-tray" class="size-4" />
+                Download zip ({ngettext("1 song", "%{count} songs", @counts.ready)})
+              </a>
               <button
                 :if={@counts.failed > 0}
                 id="retry-failed"

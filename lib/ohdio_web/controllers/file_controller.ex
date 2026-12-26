@@ -2,6 +2,7 @@ defmodule OhdioWeb.FileController do
   use OhdioWeb, :controller
 
   alias Ohdio.Library
+  alias Ohdio.Library.{Overview, Zip}
 
   @doc """
   Serves audio files with HTTP range support for streaming.
@@ -40,6 +41,42 @@ defmodule OhdioWeb.FileController do
       |> put_status(:not_found)
       |> json(%{error: "Cover image not found"})
     end
+  end
+
+  @doc """
+  Sends the songs of a collection as one zip.
+  """
+  def collection_zip(conn, %{"id" => id}) do
+    with {:ok, collection, overview} <- Overview.load_collection(id),
+         true <- overview.counts.ready > 0 do
+      conn =
+        conn
+        |> put_resp_header("content-type", "application/zip")
+        |> put_resp_header("content-disposition", zip_disposition(Zip.name(collection)))
+        |> send_chunked(200)
+
+      collection
+      |> Zip.stream(overview.entries)
+      |> Enum.reduce_while(conn, fn data, conn ->
+        case chunk(conn, data) do
+          {:ok, conn} -> {:cont, conn}
+          # The browser went away
+          {:error, _reason} -> {:halt, conn}
+        end
+      end)
+    else
+      _ ->
+        conn
+        |> put_status(:not_found)
+        |> json(%{error: "No songs to download"})
+    end
+  end
+
+  # Old clients read only the plain name, which has to be ASCII
+  defp zip_disposition(name) do
+    ascii = name |> String.normalize(:nfd) |> String.replace(~r/[^\x20-\x7e]/u, "")
+    encoded = URI.encode(name <> ".zip", &URI.char_unreserved?/1)
+    ~s(attachment; filename="#{ascii}.zip"; filename*=UTF-8''#{encoded})
   end
 
   defp serve_file_with_range(conn, file_path, filename) do

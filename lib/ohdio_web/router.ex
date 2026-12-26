@@ -23,6 +23,7 @@ defmodule OhdioWeb.Router do
 
     get "/files/audio/:id", FileController, :audio
     get "/files/cover/:id", FileController, :cover
+    get "/files/collections/:id/zip", FileController, :collection_zip
   end
 
   # Other scopes may use custom stacks.

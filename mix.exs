@@ -84,7 +84,8 @@ defmodule Ohdio.MixProject do
       {:bandit, "~> 1.5"},
       {:oban, "~> 2.18"},
       {:req, "~> 0.5"},
-      {:floki, "~> 0.37"}
+      {:floki, "~> 0.37"},
+      {:zstream, "~> 0.6.7"}
     ]
   end
 
