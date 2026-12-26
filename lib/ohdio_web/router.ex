@@ -19,6 +19,7 @@ defmodule OhdioWeb.Router do
 
     live "/", QueueLive
     live "/library", LibraryLive
+    live "/library/collections/:id", CollectionLive
 
     get "/files/audio/:id", FileController, :audio
     get "/files/cover/:id", FileController, :cover

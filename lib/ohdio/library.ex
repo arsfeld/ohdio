@@ -26,54 +26,6 @@ defmodule Ohdio.Library do
   end
 
   @doc """
-  Returns the list of completed audiobooks with optional search, filter, and sort.
-
-  ## Options
-    * `:search` - Search term to filter by title or author
-    * `:sort_by` - Field to sort by (:inserted_at, :title, :author). Defaults to :inserted_at
-    * `:sort_order` - Sort order (:asc or :desc). Defaults to :desc
-
-  ## Examples
-
-      iex> list_completed_audiobooks()
-      [%Audiobook{}, ...]
-
-      iex> list_completed_audiobooks(search: "harry potter")
-      [%Audiobook{title: "Harry Potter..."}, ...]
-
-      iex> list_completed_audiobooks(sort_by: :title, sort_order: :asc)
-      [%Audiobook{}, ...]
-
-  """
-  def list_completed_audiobooks(opts \\ []) do
-    search = Keyword.get(opts, :search)
-    sort_by = Keyword.get(opts, :sort_by, :inserted_at)
-    sort_order = Keyword.get(opts, :sort_order, :desc)
-
-    Audiobook
-    |> where([a], a.status == :completed)
-    |> maybe_search(search)
-    |> apply_sort(sort_by, sort_order)
-    |> Repo.all()
-  end
-
-  defp maybe_search(query, nil), do: query
-  defp maybe_search(query, ""), do: query
-
-  defp maybe_search(query, search_term) do
-    search_pattern = "%#{search_term}%"
-    where(query, [a], ilike(a.title, ^search_pattern) or ilike(a.author, ^search_pattern))
-  end
-
-  defp apply_sort(query, :inserted_at, :asc), do: order_by(query, [a], asc: a.inserted_at)
-  defp apply_sort(query, :inserted_at, :desc), do: order_by(query, [a], desc: a.inserted_at)
-  defp apply_sort(query, :title, :asc), do: order_by(query, [a], asc: a.title)
-  defp apply_sort(query, :title, :desc), do: order_by(query, [a], desc: a.title)
-  defp apply_sort(query, :author, :asc), do: order_by(query, [a], asc: a.author)
-  defp apply_sort(query, :author, :desc), do: order_by(query, [a], desc: a.author)
-  defp apply_sort(query, _, _), do: query
-
-  @doc """
   Gets a single audiobook.
 
   Raises `Ecto.NoResultsError` if the Audiobook does not exist.
@@ -254,6 +206,12 @@ defmodule Ohdio.Library do
           :ok
       end
     end
+
+    Phoenix.PubSub.broadcast(
+      Ohdio.PubSub,
+      "queue_updates",
+      {:queue_updated, %{action: :bulk_delete, count: length(paths)}}
+    )
 
     {:ok, length(paths)}
   end

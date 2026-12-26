@@ -1,345 +1,187 @@
 defmodule OhdioWeb.LibraryLiveTest do
   use OhdioWeb.ConnCase
+  use Oban.Testing, repo: Ohdio.Repo
 
   import Phoenix.LiveViewTest
-  import Ohdio.LibraryFixtures
+  import Ohdio.{DownloadsFixtures, LibraryFixtures}
 
-  describe "Index" do
-    test "displays library page", %{conn: conn} do
-      {:ok, view, html} = live(conn, ~p"/library")
+  alias Ohdio.{Downloads, Library}
+  alias Ohdio.Library.Audiobook
 
-      assert html =~ "Library"
-      assert html =~ "Browse and play your downloaded audiobooks"
+  @moduletag :tmp_dir
+
+  defp ready(dir, attrs \\ %{}) do
+    path = Path.join(dir, "#{System.unique_integer([:positive])}.mp3")
+    File.write!(path, "x")
+    audiobook_fixture(Map.merge(%{status: :completed, file_path: path}, attrs))
+  end
+
+  defp count, do: Ohdio.Repo.aggregate(Audiobook, :count)
+
+  test "a playlist is one card with its progress, beside the books", %{conn: conn, tmp_dir: dir} do
+    songs = [ready(dir, %{title: "Song 1"}), audiobook_fixture(%{title: "Song 2"})]
+    collection = collection_fixture(%{title: "Lullabies"}, songs)
+    book = ready(dir, %{title: "Book"})
+
+    {:ok, view, _html} = live(conn, ~p"/library")
+
+    card = view |> element("#collection-#{collection.id}") |> render()
+    assert card =~ "Lullabies"
+    assert card =~ "1 of 2 downloaded, 1 failed"
+    assert has_element?(view, "#item-#{book.id}", "Book")
+    refute render(view) =~ "Song 1"
+  end
+
+  test "the filters show their counts, and matching songs with playlist and error", ctx do
+    song = audiobook_fixture(%{title: "Broken", status: :failed})
+    queue_item_fixture(%{audiobook_id: song.id, status: :failed, error_message: "no match"})
+    collection_fixture(%{title: "Lullabies"}, [song, ready(ctx.tmp_dir, %{title: "Fine"})])
+    audiobook_fixture(%{title: "Lost", status: :completed})
+
+    {:ok, view, _html} = live(ctx.conn, ~p"/library")
+    assert has_element?(view, "#filter-all", "3")
+    assert has_element?(view, "#filter-missing", "1")
+
+    view |> element("#filter-failed", "1") |> render_click()
+    assert_patch(view, ~p"/library?filter=failed")
+
+    row = view |> element("#item-#{song.id}") |> render()
+    for text <- ["Broken", "Lullabies", "no match"], do: assert(row =~ text)
+    refute render(view) =~ "Fine"
+    refute render(view) =~ "Lost"
+  end
+
+  test "searching ignores accents, and finds songs and playlists", %{conn: conn} do
+    audiobook_fixture(%{title: "Un chant de Noël"})
+    song = audiobook_fixture(%{title: "Sleep"})
+    collection = collection_fixture(%{title: "Noëls"}, [song])
+    audiobook_fixture(%{title: "Other"})
+
+    {:ok, view, _html} = live(conn, ~p"/library")
+    view |> form("#search-form", %{search: "noel"}) |> render_change()
+    assert_patch(view, ~p"/library?q=noel")
+
+    html = render(view)
+    assert html =~ "Un chant de Noël"
+    assert html =~ "Sleep"
+    assert has_element?(view, "#collection-#{collection.id}")
+    refute html =~ "Other"
+  end
+
+  test "sorting is kept in the URL and turns around on a second click", %{conn: conn} do
+    for title <- ["Beta", "Alpha"], do: audiobook_fixture(%{title: title})
+    {:ok, view, _html} = live(conn, ~p"/library")
+
+    view |> element("#sort-title") |> render_click()
+    assert_patch(view, ~p"/library?order=asc&sort=title")
+    assert render(view) =~ ~r/Alpha.*Beta/s
+
+    view |> element("#sort-title") |> render_click()
+    assert_patch(view, ~p"/library?order=desc&sort=title")
+    assert render(view) =~ ~r/Beta.*Alpha/s
+  end
+
+  test "unknown parameters show the whole library", %{conn: conn} do
+    audiobook_fixture(%{title: "Book"})
+    {:ok, _view, html} = live(conn, ~p"/library?filter=nope&sort=nope&order=nope")
+    assert html =~ "Book"
+  end
+
+  test "an empty library says so", %{conn: conn} do
+    {:ok, _view, html} = live(conn, ~p"/library")
+    assert html =~ "Nothing here"
+  end
+
+  describe "selection" do
+    test "downloads all shown items again, skipping what is already queued", %{conn: conn} do
+      failed = for _ <- 1..3, do: audiobook_fixture()
+      {:ok, view, _html} = live(conn, ~p"/library?filter=failed")
+
+      view |> element("#select-all") |> render_click()
+      # One is queued elsewhere after the page was loaded
+      {:ok, _} = Downloads.request_download(hd(failed))
+      html = view |> element("#download-selected") |> render_click()
+
+      assert html =~ "2 queued, 1 skipped (already downloaded or in the queue)"
+      assert length(all_enqueued(worker: Ohdio.Workers.MetadataExtractWorker)) == 3
+      refute has_element?(view, "#delete-selected")
     end
 
-    test "displays empty state when no audiobooks", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/library")
-
-      assert html =~ "No audiobooks found"
-    end
-
-    test "displays completed audiobooks in grid", %{conn: conn} do
-      audiobook =
-        audiobook_fixture(%{
-          status: :completed,
-          title: "Test Audiobook",
-          author: "Test Author"
-        })
-
-      {:ok, _view, html} = live(conn, ~p"/library")
-
-      assert html =~ audiobook.title
-      assert html =~ audiobook.author
-    end
-
-    test "does not display pending audiobooks", %{conn: conn} do
-      _pending =
-        audiobook_fixture(%{
-          status: :pending,
-          title: "Pending Book",
-          author: "Pending Author"
-        })
-
-      {:ok, _view, html} = live(conn, ~p"/library")
-
-      refute html =~ "Pending Book"
-      assert html =~ "No audiobooks found"
-    end
-
-    test "searches audiobooks by title", %{conn: conn} do
-      _book1 =
-        audiobook_fixture(%{
-          status: :completed,
-          title: "Harry Potter",
-          author: "J.K. Rowling"
-        })
-
-      _book2 =
-        audiobook_fixture(%{
-          status: :completed,
-          title: "Lord of the Rings",
-          author: "J.R.R. Tolkien",
-          url: "https://example.com/lotr"
-        })
-
+    test "deletes the selected items and their files", %{conn: conn, tmp_dir: dir} do
+      [gone, kept] = for title <- ["Gone", "Kept"], do: ready(dir, %{title: title})
       {:ok, view, _html} = live(conn, ~p"/library")
 
-      html =
-        view
-        |> form("#search-form", search: "Harry")
-        |> render_change()
+      view |> element("#select-#{gone.id}") |> render_click()
+      html = view |> element("#delete-selected") |> render_click()
 
-      assert html =~ "Harry Potter"
-      refute html =~ "Lord of the Rings"
+      assert html =~ "1 deleted"
+      refute has_element?(view, "#item-#{gone.id}")
+      refute File.exists?(gone.file_path)
+      assert File.exists?(kept.file_path)
     end
 
-    test "searches audiobooks by author", %{conn: conn} do
-      _book1 =
-        audiobook_fixture(%{
-          status: :completed,
-          title: "Harry Potter",
-          author: "J.K. Rowling"
-        })
-
-      _book2 =
-        audiobook_fixture(%{
-          status: :completed,
-          title: "Lord of the Rings",
-          author: "J.R.R. Tolkien",
-          url: "https://example.com/lotr"
-        })
-
+    test "does not reach items that a filter hides", %{conn: conn, tmp_dir: dir} do
+      book = ready(dir)
+      audiobook_fixture()
       {:ok, view, _html} = live(conn, ~p"/library")
 
-      html =
-        view
-        |> form("#search-form", search: "Tolkien")
-        |> render_change()
+      view |> element("#select-#{book.id}") |> render_click()
+      view |> element("#filter-failed") |> render_click()
+      refute has_element?(view, "#delete-selected")
+      render_click(view, "delete_selected")
 
-      assert html =~ "Lord of the Rings"
-      refute html =~ "Harry Potter"
+      assert count() == 2
     end
 
-    test "sorts audiobooks by title", %{conn: conn} do
-      _book1 = audiobook_fixture(%{status: :completed, title: "Zebra", author: "Author A"})
-
-      _book2 =
-        audiobook_fixture(%{
-          status: :completed,
-          title: "Apple",
-          author: "Author B",
-          url: "https://example.com/apple"
-        })
-
+    test "select all leaves out the songs behind a playlist card", %{conn: conn} do
+      collection_fixture([audiobook_fixture()])
+      book = audiobook_fixture()
       {:ok, view, _html} = live(conn, ~p"/library")
 
-      html =
-        view
-        |> element("button", "Title")
-        |> render_click()
+      view |> element("#select-all") |> render_click()
+      view |> element("#delete-selected") |> render_click()
 
-      # Check that Apple appears before Zebra in the HTML
-      apple_pos = :binary.match(html, "Apple") |> elem(0)
-      zebra_pos = :binary.match(html, "Zebra") |> elem(0)
-      assert apple_pos < zebra_pos
-    end
-
-    test "opens audiobook detail modal", %{conn: conn} do
-      audiobook =
-        audiobook_fixture(%{
-          status: :completed,
-          title: "Test Book",
-          author: "Test Author",
-          narrator: "Test Narrator"
-        })
-
-      {:ok, view, _html} = live(conn, ~p"/library")
-
-      html =
-        view
-        |> element("div[phx-value-id='#{audiobook.id}']")
-        |> render_click()
-
-      assert html =~ "Test Book"
-      assert html =~ "Test Author"
-      assert html =~ "Narrated by Test Narrator"
-      assert html =~ "modal-open"
-    end
-
-    test "closes audiobook detail modal", %{conn: conn} do
-      audiobook =
-        audiobook_fixture(%{status: :completed, title: "Test Book", author: "Test Author"})
-
-      {:ok, view, _html} = live(conn, ~p"/library")
-
-      # Open modal
-      view
-      |> element("div[phx-value-id='#{audiobook.id}']")
-      |> render_click()
-
-      # Close modal
-      html =
-        view
-        |> element("button[phx-click='close_modal']")
-        |> render_click()
-
-      refute html =~ "modal-open"
+      assert count() == 1
+      assert_raise Ecto.NoResultsError, fn -> Library.get_audiobook!(book.id) end
     end
   end
 
-  describe "Bulk Download" do
-    test "displays bulk actions toolbar when audiobooks exist", %{conn: conn} do
-      audiobook_fixture(%{status: :completed, title: "Test Book", author: "Test Author"})
+  test "progress updates the page and keeps the selection", %{conn: conn, tmp_dir: dir} do
+    audiobook = audiobook_fixture()
+    item = queue_item_fixture(%{audiobook_id: audiobook.id})
+    {:ok, view, _html} = live(conn, ~p"/library")
+    assert has_element?(view, "#item-#{audiobook.id}", "Downloading")
+    view |> element("#select-#{audiobook.id}") |> render_click()
 
-      {:ok, _view, html} = live(conn, ~p"/library")
+    path = Path.join(dir, "a.mp3")
+    File.write!(path, "x")
+    {:ok, _} = Ohdio.Workers.DownloadWorker.finish(item, audiobook, path)
+    # The page waits a second to collect updates
+    send(view.pid, :refresh)
 
-      assert html =~ "Select All"
-    end
+    refute has_element?(view, "#item-#{audiobook.id}", "Downloading")
+    assert has_element?(view, "#delete-selected")
+  end
 
-    test "does not display bulk actions toolbar when no audiobooks", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/library")
+  test "details open and close, and hold the file", %{conn: conn, tmp_dir: dir} do
+    book = ready(dir, %{narrator: "Someone"})
+    {:ok, view, _html} = live(conn, ~p"/library")
 
-      refute html =~ "Select All"
-    end
+    assert view |> element("#item-#{book.id} [phx-click=show_details]") |> render_click() =~
+             "Narrated by"
 
-    test "selects and deselects audiobooks", %{conn: conn} do
-      audiobook =
-        audiobook_fixture(%{status: :completed, title: "Test Book", author: "Test Author"})
+    assert has_element?(view, "#details audio")
+    render_click(view, "close_details")
+    refute has_element?(view, "#details")
+  end
 
-      {:ok, view, _html} = live(conn, ~p"/library")
+  test "the list view shows the same cards", %{conn: conn} do
+    collection = collection_fixture([audiobook_fixture()])
+    book = audiobook_fixture()
+    {:ok, view, _html} = live(conn, ~p"/library")
+    render_click(view, "set_view_mode", %{"view_mode" => "list"})
 
-      # Select audiobook
-      html =
-        view
-        |> element("input[type='checkbox'][phx-value-id='#{audiobook.id}']")
-        |> render_click()
-
-      assert html =~ "1 selected"
-
-      # Deselect audiobook
-      html =
-        view
-        |> element("input[type='checkbox'][phx-value-id='#{audiobook.id}']")
-        |> render_click()
-
-      refute html =~ "selected"
-    end
-
-    test "selects all audiobooks", %{conn: conn} do
-      audiobook_fixture(%{status: :completed, title: "Book 1", author: "Author 1"})
-
-      audiobook_fixture(%{
-        status: :completed,
-        title: "Book 2",
-        author: "Author 2",
-        url: "https://example.com/book2"
-      })
-
-      {:ok, view, _html} = live(conn, ~p"/library")
-
-      html =
-        view
-        |> element("button", "Select All")
-        |> render_click()
-
-      assert html =~ "2 selected"
-      assert html =~ "Deselect All"
-    end
-
-    test "deselects all audiobooks", %{conn: conn} do
-      audiobook_fixture(%{status: :completed, title: "Book 1", author: "Author 1"})
-
-      {:ok, view, _html} = live(conn, ~p"/library")
-
-      # Select all
-      view
-      |> element("button", "Select All")
-      |> render_click()
-
-      # Deselect all
-      html =
-        view
-        |> element("button", "Deselect All")
-        |> render_click()
-
-      refute html =~ "selected"
-      assert html =~ "Select All"
-    end
-
-    test "bulk downloads selected audiobooks", %{conn: conn} do
-      audiobook1 =
-        audiobook_fixture(%{status: :completed, title: "Book 1", author: "Author 1"})
-
-      audiobook2 =
-        audiobook_fixture(%{
-          status: :completed,
-          title: "Book 2",
-          author: "Author 2",
-          url: "https://example.com/book2"
-        })
-
-      {:ok, view, _html} = live(conn, ~p"/library")
-
-      # Select audiobooks
-      view
-      |> element("input[type='checkbox'][phx-value-id='#{audiobook1.id}']")
-      |> render_click()
-
-      view
-      |> element("input[type='checkbox'][phx-value-id='#{audiobook2.id}']")
-      |> render_click()
-
-      # Trigger bulk download
-      html =
-        view
-        |> element("button", "Download Selected")
-        |> render_click()
-
-      assert html =~ "2 audiobooks added to download queue"
-
-      # Verify queue items were created
-      queue_items = Ohdio.Downloads.list_queue_items()
-      assert length(queue_items) == 2
-      assert Enum.any?(queue_items, &(&1.audiobook_id == audiobook1.id))
-      assert Enum.any?(queue_items, &(&1.audiobook_id == audiobook2.id))
-    end
-
-    test "shows error when trying to bulk download with no selection", %{conn: conn} do
-      audiobook_fixture(%{status: :completed, title: "Book 1", author: "Author 1"})
-
-      {:ok, view, _html} = live(conn, ~p"/library")
-
-      # Try to bulk download without selecting anything
-      html =
-        view
-        |> element("button", "Download Selected")
-        |> render_click()
-
-      assert html =~ "No audiobooks selected"
-    end
-
-    test "clears selection after successful bulk download", %{conn: conn} do
-      audiobook =
-        audiobook_fixture(%{status: :completed, title: "Book 1", author: "Author 1"})
-
-      {:ok, view, _html} = live(conn, ~p"/library")
-
-      # Select audiobook
-      view
-      |> element("input[type='checkbox'][phx-value-id='#{audiobook.id}']")
-      |> render_click()
-
-      # Trigger bulk download
-      html =
-        view
-        |> element("button", "Download Selected")
-        |> render_click()
-
-      # Selection should be cleared
-      refute html =~ "selected"
-    end
-
-    test "handles duplicate queue items gracefully", %{conn: conn} do
-      audiobook =
-        audiobook_fixture(%{status: :completed, title: "Book 1", author: "Author 1"})
-
-      # Create a queue item first
-      Ohdio.Downloads.create_queue_item(%{audiobook_id: audiobook.id})
-
-      {:ok, view, _html} = live(conn, ~p"/library")
-
-      # Select and try to download
-      view
-      |> element("input[type='checkbox'][phx-value-id='#{audiobook.id}']")
-      |> render_click()
-
-      html =
-        view
-        |> element("button", "Download Selected")
-        |> render_click()
-
-      # Should show error or partial success
-      assert html =~ "may already be queued"
-    end
+    assert has_element?(view, "#collection-#{collection.id}")
+    assert has_element?(view, "#item-#{book.id}")
   end
 end
