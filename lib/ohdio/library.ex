@@ -5,6 +5,7 @@ defmodule Ohdio.Library do
 
   import Ecto.Query, warn: false
   alias Ohdio.Repo
+  require Logger
 
   alias Ohdio.Library.Audiobook
   alias Ohdio.Library.CategoryScrape
@@ -197,6 +198,64 @@ defmodule Ohdio.Library do
       end)
 
     with {:ok, {collection, audiobooks}} <- result, do: {:ok, collection, audiobooks}
+  end
+
+  @doc "How many songs `delete_collection/1` would delete, and how many it would keep."
+  def collection_delete_counts(%Collection{} = collection) do
+    delete = length(own_ids(collection))
+    all = Repo.aggregate(where(CollectionItem, collection_id: ^collection.id), :count)
+    %{delete: delete, keep: all - delete}
+  end
+
+  @doc """
+  Deletes a collection with its songs and their files, except songs in other collections.
+  """
+  def delete_collection(%Collection{} = collection) do
+    delete_with_files(own_ids(collection), fn ->
+      Repo.delete_all(where(Collection, id: ^collection.id))
+    end)
+  end
+
+  @doc "Deletes audiobooks with their queue items and files."
+  def delete_items(ids), do: delete_with_files(ids, fn -> :ok end)
+
+  # The audiobooks that are in this collection only
+  defp own_ids(collection) do
+    elsewhere = from i in CollectionItem, where: i.collection_id != ^collection.id
+
+    Repo.all(
+      from i in CollectionItem,
+        where: i.collection_id == ^collection.id,
+        where: i.audiobook_id not in subquery(select(elsewhere, [i], i.audiobook_id)),
+        select: i.audiobook_id
+    )
+  end
+
+  # Files go last: a row without its file can be downloaded again, but a file without
+  # its row would never be found
+  defp delete_with_files(ids, also) do
+    {:ok, paths} =
+      Repo.transaction(fn ->
+        {_, paths} =
+          Repo.delete_all(from a in Audiobook, where: a.id in ^ids, select: a.file_path)
+
+        also.()
+        paths
+      end)
+
+    in_use = Repo.all(from a in Audiobook, where: a.file_path in ^paths, select: a.file_path)
+
+    for path <- Enum.uniq(paths) -- [nil | in_use] do
+      case File.rm(path) do
+        {:error, reason} when reason != :enoent ->
+          Logger.error("Could not delete #{path}: #{:file.format_error(reason)}")
+
+        _ ->
+          :ok
+      end
+    end
+
+    {:ok, length(paths)}
   end
 
   defp import_song!(song) do

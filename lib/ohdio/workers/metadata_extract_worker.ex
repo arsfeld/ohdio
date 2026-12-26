@@ -22,9 +22,19 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"audiobook_id" => audiobook_id, "url" => url}} = job) do
-    audiobook = Library.get_audiobook!(audiobook_id)
+    case Repo.get(Library.Audiobook, audiobook_id) do
+      nil ->
+        Logger.warning("Audiobook #{audiobook_id} not found for metadata job, discarding job")
+        {:discard, :resource_not_found}
+
+      audiobook ->
+        process(audiobook, url, job)
+    end
+  end
+
+  defp process(audiobook, url, job) do
     # Get existing queue item (created when URL was submitted)
-    queue_item = Repo.get_by(Downloads.QueueItem, audiobook_id: audiobook_id)
+    queue_item = Repo.get_by(Downloads.QueueItem, audiobook_id: audiobook.id)
 
     result =
       with {:collection, listing} <- extract_metadata(url, audiobook),

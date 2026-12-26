@@ -109,37 +109,7 @@ defmodule Ohdio.Workers.DownloadWorker do
         # Embed metadata with FFmpeg. Songs arrive with their tags and cover
         case if(audiobook.song, do: :ok, else: embed_metadata(final_path, audiobook)) do
           :ok ->
-            file_size = File.stat!(final_path).size
-
-            # Update both records atomically - audiobook first, then queue item
-            # Use a transaction to ensure consistency
-            update_attrs = %{
-              status: :completed,
-              file_path: final_path,
-              file_size: file_size
-            }
-
-            result =
-              Repo.transaction(fn ->
-                case Library.update_audiobook(audiobook, update_attrs) do
-                  {:ok, _} ->
-                    Downloads.update_queue_item(queue_item, %{status: :completed})
-
-                  {:error, changeset} ->
-                    Repo.rollback(changeset)
-                end
-              end)
-
-            case result do
-              {:ok, _} ->
-                # Broadcast completion
-                broadcast_progress(audiobook.id, :completed, 100)
-                {:ok, %{file_path: final_path, file_size: file_size}}
-
-              {:error, reason} ->
-                Logger.error("Failed to update records after download: #{inspect(reason)}")
-                handle_error(queue_item, audiobook, :record_update_failed)
-            end
+            finish(queue_item, audiobook, final_path)
 
           {:error, reason} ->
             handle_error(queue_item, audiobook, reason)
@@ -149,6 +119,50 @@ defmodule Ohdio.Workers.DownloadWorker do
         handle_error(queue_item, audiobook, reason)
     end
   end
+
+  @doc false
+  # The user may have deleted either record while the download ran
+  def finish(queue_item, audiobook, path) do
+    case reload(queue_item, audiobook) do
+      {_, nil} ->
+        Logger.info("[audiobook #{audiobook.id}] deleted while downloading, removing its file")
+        File.rm(path)
+        {:discard, :resource_not_found}
+
+      {queue_item, audiobook} ->
+        file_size = File.stat!(path).size
+        attrs = %{status: :completed, file_path: path, file_size: file_size}
+
+        result =
+          Repo.transaction(fn ->
+            with {:ok, _} <- Library.update_audiobook(audiobook, attrs),
+                 {:ok, _} <- update_status(queue_item, :completed) do
+              :ok
+            else
+              {:error, changeset} -> Repo.rollback(changeset)
+            end
+          end)
+
+        case result do
+          {:ok, _} ->
+            broadcast_progress(audiobook.id, :completed, 100)
+            {:ok, %{file_path: path, file_size: file_size}}
+
+          {:error, reason} ->
+            Logger.error("Failed to update records after download: #{inspect(reason)}")
+            handle_error(queue_item, audiobook, :record_update_failed)
+        end
+    end
+  end
+
+  defp reload(queue_item, audiobook) do
+    {Repo.get(Downloads.QueueItem, queue_item.id), Repo.get(Library.Audiobook, audiobook.id)}
+  end
+
+  defp update_status(nil, _status), do: {:ok, nil}
+
+  defp update_status(queue_item, status),
+    do: Downloads.update_queue_item(queue_item, %{status: status})
 
   # Sanitize filename to ASCII-only characters to avoid encoding issues
   defp sanitize_filename(title) do
@@ -345,7 +359,23 @@ defmodule Ohdio.Workers.DownloadWorker do
       {:error, :metadata_embed_error}
   end
 
-  defp handle_error(queue_item, audiobook, reason) do
+  @doc false
+  def handle_error(queue_item, audiobook, reason) do
+    case queue_item && reload(queue_item, audiobook) do
+      {%{} = queue_item, %{} = audiobook} ->
+        record_failure(queue_item, audiobook, reason)
+
+      _ ->
+        # Deleted while downloading, or its queue entry was cleared: nothing to try again
+        if audiobook = Repo.get(Library.Audiobook, audiobook.id) do
+          Library.update_audiobook(audiobook, %{status: :failed})
+        end
+
+        {:discard, :resource_not_found}
+    end
+  end
+
+  defp record_failure(queue_item, audiobook, reason) do
     # Increment attempts
     updated_attempts = queue_item.attempts + 1
     error_message = format_error_message(reason)
