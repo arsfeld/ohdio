@@ -39,8 +39,8 @@ defmodule Ohdio.Workers.SpotifyTest do
     refute Repo.get(Audiobook, audiobook.id)
     items = Downloads.list_queue_items_filtered(status: :queued)
     assert Enum.sort(Enum.map(items, & &1.audiobook.title)) == ["One", "Two"]
-    songs = for job <- all_enqueued(worker: DownloadWorker), do: job.args["song"]["name"]
-    assert Enum.sort(songs) == ["One", "Two"]
+    assert Enum.sort(Enum.map(items, & &1.audiobook.song["name"])) == ["One", "Two"]
+    assert length(all_enqueued(worker: DownloadWorker)) == 2
   end
 
   test "a playlist leaves tracks that are already downloaded alone" do
@@ -76,15 +76,18 @@ defmodule Ohdio.Workers.SpotifyTest do
     paths =
       for n <- 1..2 do
         track =
-          audiobook_fixture(%{title: "Intro", url: "https://open.spotify.com/track/#{n}"})
+          audiobook_fixture(%{
+            title: "Intro",
+            url: "https://open.spotify.com/track/#{n}",
+            song: %{url: "https://open.spotify.com/track/#{n}"}
+          })
 
         item = queue_item_fixture(%{audiobook_id: track.id})
 
         assert {:ok, _} =
                  perform_job(DownloadWorker, %{
                    queue_item_id: item.id,
-                   audiobook_id: track.id,
-                   song: %{url: track.url}
+                   audiobook_id: track.id
                  })
 
         path = Library.get_audiobook!(track.id).file_path
@@ -104,15 +107,18 @@ defmodule Ohdio.Workers.SpotifyTest do
       FakeTools.install(script)
 
       track =
-        audiobook_fixture(%{url: "https://open.spotify.com/track/#{ending}", status: before})
+        audiobook_fixture(%{
+          url: "https://open.spotify.com/track/#{ending}",
+          status: before,
+          song: %{url: "x"}
+        })
 
       item = queue_item_fixture(%{audiobook_id: track.id, max_attempts: 1})
 
       ExUnit.CaptureLog.capture_log(fn ->
         perform_job(DownloadWorker, %{
           queue_item_id: item.id,
-          audiobook_id: track.id,
-          song: %{url: track.url}
+          audiobook_id: track.id
         })
       end)
 
@@ -123,14 +129,20 @@ defmodule Ohdio.Workers.SpotifyTest do
 
   test "an item without an author can be downloaded" do
     FakeTools.install(@download)
-    track = audiobook_fixture(%{url: "https://open.spotify.com/track/1", author: nil})
+
+    track =
+      audiobook_fixture(%{
+        url: "https://open.spotify.com/track/1",
+        author: nil,
+        song: %{url: "x"}
+      })
+
     item = queue_item_fixture(%{audiobook_id: track.id})
 
     assert {:ok, _} =
              perform_job(DownloadWorker, %{
                queue_item_id: item.id,
-               audiobook_id: track.id,
-               song: %{url: track.url}
+               audiobook_id: track.id
              })
 
     assert %{status: :completed, author: "Unknown"} = Library.get_audiobook!(track.id)
@@ -145,7 +157,8 @@ defmodule Ohdio.Workers.SpotifyTest do
     queue_item_fixture(%{audiobook_id: track.id})
 
     assert {:ok, _} = run_metadata(track)
-    assert [%{args: %{"song" => %{"name" => "One"}}}] = all_enqueued(worker: DownloadWorker)
+    assert %{"name" => "One"} = Library.get_audiobook!(track.id).song
+    assert_enqueued(worker: DownloadWorker, args: %{audiobook_id: track.id})
   end
 
   test "a failed metadata attempt stays queued until the last one" do

@@ -27,17 +27,15 @@ defmodule Ohdio.Workers.DownloadWorker do
 
   @impl Oban.Worker
   def perform(%Oban.Job{
-        args: %{"queue_item_id" => queue_item_id, "audiobook_id" => audiobook_id} = args
+        args: %{"queue_item_id" => queue_item_id, "audiobook_id" => audiobook_id}
       }) do
-    song = args["song"]
-
     # Check if queue item and audiobook still exist
     # If not, discard the job (they may have been deleted by user)
     with {:ok, queue_item} <- fetch_queue_item(queue_item_id),
          {:ok, audiobook} <- fetch_audiobook(audiobook_id) do
       cond do
         # The metadata worker looks up the song, and splits a playlist into its songs
-        Spotify.url?(audiobook.url) and song == nil ->
+        Spotify.url?(audiobook.url) and audiobook.song == nil ->
           {:ok, _} = Downloads.retry_queue_item(queue_item)
           :ok
 
@@ -46,7 +44,7 @@ defmodule Ohdio.Workers.DownloadWorker do
           {:snooze, 60}
 
         true ->
-          process_download(queue_item, audiobook, song)
+          process_download(queue_item, audiobook)
       end
     else
       {:error, :not_found, resource} ->
@@ -72,7 +70,7 @@ defmodule Ohdio.Workers.DownloadWorker do
     end
   end
 
-  defp process_download(queue_item, audiobook, song) do
+  defp process_download(queue_item, audiobook) do
     # Keep the updated records: against the old ones, going back to the status they
     # were read with (downloading a completed item again) is no change and is not saved
     {:ok, queue_item} = Downloads.update_queue_item(queue_item, %{status: :processing})
@@ -89,7 +87,7 @@ defmodule Ohdio.Workers.DownloadWorker do
     # Validate download directory and disk space
     case validate_download_prerequisites(download_dir()) do
       :ok ->
-        perform_download(queue_item, audiobook, song)
+        perform_download(queue_item, audiobook)
 
       {:error, reason} ->
         error_msg = format_error_message(reason)
@@ -98,7 +96,7 @@ defmodule Ohdio.Workers.DownloadWorker do
     end
   end
 
-  defp perform_download(queue_item, audiobook, song) do
+  defp perform_download(queue_item, audiobook) do
     # Sanitize filename - ASCII only to avoid encoding issues. The id keeps apart
     # audiobooks with the same title, which would otherwise reuse each other's file
     sanitized_title = sanitize_filename(audiobook.title)
@@ -106,10 +104,10 @@ defmodule Ohdio.Workers.DownloadWorker do
     output_path = Path.join(download_dir(), "#{sanitized_title}_#{audiobook.id}.mp3")
 
     # Download with yt-dlp
-    case download_audiobook(audiobook.url, output_path, audiobook.id, song) do
+    case download_audiobook(audiobook.url, output_path, audiobook.id, audiobook.song) do
       {:ok, final_path} ->
         # Embed metadata with FFmpeg. Songs arrive with their tags and cover
-        case if(song, do: :ok, else: embed_metadata(final_path, audiobook)) do
+        case if(audiobook.song, do: :ok, else: embed_metadata(final_path, audiobook)) do
           :ok ->
             file_size = File.stat!(final_path).size
 

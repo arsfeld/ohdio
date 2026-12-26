@@ -26,16 +26,11 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
     # Get existing queue item (created when URL was submitted)
     queue_item = Repo.get_by(Downloads.QueueItem, audiobook_id: audiobook_id)
 
-    # Only Spotify returns a song, which its download needs
-    result =
-      with {:ok, updated_audiobook} <- extract_metadata(url, audiobook),
-           do: {:ok, updated_audiobook, nil}
-
-    case result do
+    case extract_metadata(url, audiobook) do
       {:tracks, tracks} ->
         queue_tracks(tracks, audiobook, queue_item)
 
-      {:ok, updated_audiobook, song} ->
+      {:ok, updated_audiobook} ->
         # Ensure queue item exists (fallback for legacy jobs or category scrapes)
         queue_item =
           case queue_item do
@@ -71,7 +66,6 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
           true ->
             {:ok, _job} =
               %{queue_item_id: queue_item.id, audiobook_id: updated_audiobook.id}
-              |> Map.merge(if song, do: %{song: song}, else: %{})
               |> DownloadWorker.new()
               |> Oban.insert()
         end
@@ -115,8 +109,9 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
     audiobook =
       Repo.get_by(Library.Audiobook, url: track["url"]) || create_track_audiobook(track)
 
+    {:ok, audiobook} = Library.update_audiobook(audiobook, %{song: track})
     downloaded? = audiobook.file_path != nil and File.exists?(audiobook.file_path)
-    not downloaded? and match?({:ok, _}, Downloads.request_download(audiobook, song: track))
+    not downloaded? and match?({:ok, _}, Downloads.request_download(audiobook))
   end
 
   defp create_track_audiobook(track) do
@@ -188,15 +183,13 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
         if Spotify.collection?(url) do
           {:tracks, songs}
         else
-          {:ok, updated} =
-            Library.update_audiobook(audiobook, %{
-              title: first["name"] || audiobook.title,
-              author: first["artist"] || audiobook.author,
-              duration: first["duration"],
-              cover_image_url: first["cover_url"] || audiobook.cover_image_url
-            })
-
-          {:ok, updated, first}
+          Library.update_audiobook(audiobook, %{
+            title: first["name"] || audiobook.title,
+            author: first["artist"] || audiobook.author,
+            duration: first["duration"],
+            cover_image_url: first["cover_url"] || audiobook.cover_image_url,
+            song: first
+          })
         end
       else
         _ -> {:error, :spotify_failed}

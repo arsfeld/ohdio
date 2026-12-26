@@ -380,60 +380,49 @@ defmodule Ohdio.Downloads do
 
   """
   def retry_queue_item(%QueueItem{} = queue_item) do
-    %{audiobook: audiobook} = Repo.preload(queue_item, :audiobook)
+    audiobook = Repo.get!(Audiobook, queue_item.audiobook_id)
 
     queue_item
     |> QueueItem.changeset(%{status: :queued, attempts: 0, error_message: nil})
-    |> save_with_job(MetadataExtractWorker.new(%{audiobook_id: audiobook.id, url: audiobook.url}))
+    |> save_with_job(audiobook)
   end
 
   @doc """
   Queues an audiobook for download, together with the job that carries it out.
 
-  Pass `:song`, as listed by `priv/spotify.py`, to skip metadata extraction for a Spotify
-  track whose details are already known.
   Returns `{:error, :already_queued}` when the audiobook is waiting or being downloaded.
   """
-  def request_download(%Audiobook{} = audiobook, opts \\ []) do
+  def request_download(%Audiobook{} = audiobook) do
     case Repo.get_by(QueueItem, audiobook_id: audiobook.id) do
       %QueueItem{status: status} when status in [:queued, :processing] ->
         {:error, :already_queued}
 
       existing ->
-        changeset =
-          QueueItem.changeset(existing || %QueueItem{}, %{
-            audiobook_id: audiobook.id,
-            status: :queued,
-            priority: 5,
-            attempts: 0,
-            error_message: nil
-          })
-
-        save_with_job(changeset, fn item ->
-          case Keyword.get(opts, :song) do
-            nil ->
-              MetadataExtractWorker.new(%{audiobook_id: audiobook.id, url: audiobook.url})
-
-            song ->
-              DownloadWorker.new(%{
-                queue_item_id: item.id,
-                audiobook_id: audiobook.id,
-                song: song
-              })
-          end
-        end)
+        (existing || %QueueItem{})
+        |> QueueItem.changeset(%{
+          audiobook_id: audiobook.id,
+          status: :queued,
+          priority: 5,
+          attempts: 0,
+          error_message: nil
+        })
+        |> save_with_job(audiobook)
     end
   end
 
-  # An item without a job would stay queued forever, so both are saved or neither is
-  defp save_with_job(changeset, %Ecto.Changeset{} = job),
-    do: save_with_job(changeset, fn _ -> job end)
+  # Asking Spotify about a song that is already known would only use up requests
+  defp job_for(%Audiobook{song: nil} = audiobook, _item),
+    do: MetadataExtractWorker.new(%{audiobook_id: audiobook.id, url: audiobook.url})
 
-  defp save_with_job(changeset, build_job) do
+  defp job_for(audiobook, item),
+    do: DownloadWorker.new(%{queue_item_id: item.id, audiobook_id: audiobook.id})
+
+  # An item without a job would stay queued forever, so both are saved or neither is
+  defp save_with_job(changeset, audiobook) do
     result =
       Repo.transaction(fn ->
         with {:ok, item} <- Repo.insert_or_update(changeset),
-             {:ok, job} <- Oban.insert(build_job.(item)) do
+             {:ok, job} <- Oban.insert(job_for(audiobook, item)) do
           Logger.info(
             "Queue item #{item.id} (audiobook #{item.audiobook_id}) queued as job #{job.id}"
           )

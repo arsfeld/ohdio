@@ -5,7 +5,7 @@ defmodule Ohdio.Downloads.EnqueueTest do
   import Ohdio.{DownloadsFixtures, LibraryFixtures}
 
   alias Ohdio.Downloads
-  alias Ohdio.Workers.MetadataExtractWorker
+  alias Ohdio.Workers.{DownloadWorker, MetadataExtractWorker}
 
   defp assert_job(audiobook) do
     assert_enqueued(
@@ -56,5 +56,17 @@ defmodule Ohdio.Downloads.EnqueueTest do
     assert {:ok, item} = Downloads.retry_queue_item(failed)
     assert %{status: :queued, attempts: 0, error_message: nil} = item
     assert_job(audiobook)
+  end
+
+  test "a song whose details are known goes straight to the download, also on retry" do
+    song = %{"name" => "One", "url" => "https://open.spotify.com/track/1"}
+    audiobook = audiobook_fixture(%{url: song["url"], song: song})
+
+    assert {:ok, item} = Downloads.request_download(audiobook)
+    {:ok, failed} = Downloads.update_queue_item(item, %{status: :failed})
+    assert {:ok, _} = Downloads.retry_queue_item(failed)
+
+    assert length(all_enqueued(worker: DownloadWorker)) == 2
+    refute_enqueued(worker: MetadataExtractWorker)
   end
 end

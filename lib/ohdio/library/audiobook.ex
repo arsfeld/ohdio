@@ -12,6 +12,9 @@ defmodule Ohdio.Library.Audiobook do
     field :file_size, :integer
     field :file_path, :string
 
+    # A Spotify song as listed by priv/spotify.py, which its download needs
+    field :song, :map
+
     field :status, Ecto.Enum,
       values: [:pending, :downloading, :completed, :failed],
       default: :pending
@@ -33,6 +36,7 @@ defmodule Ohdio.Library.Audiobook do
       :duration,
       :file_size,
       :file_path,
+      :song,
       :status
     ])
     |> validate_required_fields()
