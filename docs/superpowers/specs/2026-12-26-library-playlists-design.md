@@ -84,9 +84,24 @@ finds "Noël".
   link to download the file.
 - **Retry failed** and **Download missing files**, shown only when there are any.
 - The same filters and selection as the library page.
+- **Download zip** gets every Ready song in one file; see below. Hidden when none is ready.
 - **Delete playlist** deletes the playlist, its songs and their files, except songs that are in
   another playlist. The confirmation gives both numbers. A song that was added on its own
   before the playlist counts as part of the playlist.
+
+## Zip download (`/files/collections/:id/zip`)
+
+- Named after the playlist, with one folder inside. Files are named
+  `001 - Title - Artist.mp3`, so any player keeps the playlist order. The number is the song's
+  position, so a song that is not included leaves a gap.
+- Built while it is sent, with the `zstream` library (no dependencies of its own), so nothing
+  is written to disk or held in memory, however big the playlist. MP3s are stored without
+  compression, which would gain nothing.
+- Failed and missing songs are left out. The button says how many are in, such as
+  "Download zip (204 songs)".
+- The browser cannot show a percentage, because the total size is not sent.
+- A song whose file disappears while the zip is being sent ends the download with an error,
+  rather than producing a zip that looks complete.
 
 ## Behaviour to get right
 
@@ -112,6 +127,7 @@ finds "Noël".
 - Import: order, repeated songs, adding a URL twice, a failure partway.
 - Retry: a song with details queues a download job and no metadata job.
 - Deleting: shared songs survive, files go, and a download that was running cleans up.
+- Zip: opens with a standard zip tool, order and accents in names, missing songs left out.
 - Both pages: filters, search, bulk actions, delete.
 - The existing library tests, part of the 31 that already fail, are updated to pass. The other
   failures are left alone.
@@ -119,10 +135,11 @@ finds "Noël".
 ## Deploy
 
 Back up the database, deploy, check that the migrations ran, add the playlist URL again, and
-check 211 songs in order with 204 downloaded.
+check 211 songs in order with 204 downloaded. Download the zip through the public address and
+check that it opens and holds 204 songs.
 
 ## Not included
 
-Continuous play, playlist updates, changes to the queue page, zip downloads, YouTube playlists,
-and re-downloading the 77 items whose files are lost. The File missing filter lets you do that
+Continuous play, playlist updates, changes to the queue page, zips of selected items, YouTube
+playlists, and re-downloading the 77 items whose files are lost. The File missing filter lets you do that
 last one yourself.
