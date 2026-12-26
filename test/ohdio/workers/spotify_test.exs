@@ -13,9 +13,14 @@ defmodule Ohdio.Workers.SpotifyTest do
   # python3 spotify.py list URL FILE
   @save ~S"""
   cat > "$4" <<'JSON'
-  [{"name":"One","artist":"A","duration":10,"cover_url":"https://c/1","url":"https://open.spotify.com/track/1"},
-   {"name":"Two","artist":"B","duration":20,"cover_url":"https://c/2","url":"https://open.spotify.com/track/2"}]
+  {"name":"Mix","cover_url":"https://c/mix","songs":[
+    {"name":"One","artist":"A","duration":10,"cover_url":"https://c/1","url":"https://open.spotify.com/track/1"},
+    {"name":"Two","artist":"B","duration":20,"cover_url":"https://c/2","url":"https://open.spotify.com/track/2"}]}
   JSON
+  """
+
+  @save_one ~S"""
+  echo '{"name":"One","songs":[{"name":"One","artist":"A","duration":10,"url":"https://open.spotify.com/track/1"}]}' > "$4"
   """
 
   # python3 spotify.py download SONG_FILE OUTPUT
@@ -37,6 +42,8 @@ defmodule Ohdio.Workers.SpotifyTest do
     assert {:ok, _} = run_metadata(audiobook)
 
     refute Repo.get(Audiobook, audiobook.id)
+    assert [%{title: "Mix"} = collection] = Repo.all(Ohdio.Library.Collection)
+    assert length(Repo.preload(collection, :items).items) == 2
     items = Downloads.list_queue_items_filtered(status: :queued)
     assert Enum.sort(Enum.map(items, & &1.audiobook.title)) == ["One", "Two"]
     assert Enum.sort(Enum.map(items, & &1.audiobook.song["name"])) == ["One", "Two"]
@@ -58,6 +65,7 @@ defmodule Ohdio.Workers.SpotifyTest do
     {audiobook, _item} = playlist()
     assert {:ok, _} = run_metadata(audiobook)
     assert [%{audiobook: %{title: "Two"}}] = Downloads.list_queue_items_filtered([])
+    assert Repo.aggregate(Ohdio.Library.CollectionItem, :count) == 2
   end
 
   test "a download job for a playlist hands over to the metadata worker" do
@@ -149,9 +157,7 @@ defmodule Ohdio.Workers.SpotifyTest do
   end
 
   test "a single track is downloaded with the details that were looked up" do
-    FakeTools.install(
-      ~S(echo '[{"name":"One","artist":"A","duration":10,"url":"https://open.spotify.com/track/1"}]' > "$4")
-    )
+    FakeTools.install(@save_one)
 
     track = audiobook_fixture(%{url: "https://open.spotify.com/track/1"})
     queue_item_fixture(%{audiobook_id: track.id})
@@ -173,11 +179,17 @@ defmodule Ohdio.Workers.SpotifyTest do
     end)
   end
 
+  test "a playlist that cannot be saved ends as failed" do
+    FakeTools.install(~S(echo '{"name":"Mix","songs":[{"name":"One","url":"nope"}]}' > "$4"))
+    {audiobook, item} = playlist()
+
+    assert {:error, _} = run_metadata(audiobook, attempt: 3)
+    assert Downloads.get_queue_item!(item.id).status == :failed
+  end
+
   test "an item whose file already exists is completed instead of left queued" do
     downloads =
-      FakeTools.install(
-        ~S(echo '[{"name":"One","artist":"A","duration":10,"url":"https://open.spotify.com/track/1"}]' > "$4")
-      )
+      FakeTools.install(@save_one)
 
     File.mkdir_p!(downloads)
     file = Path.join(downloads, "one.mp3")

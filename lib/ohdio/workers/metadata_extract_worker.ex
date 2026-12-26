@@ -8,7 +8,7 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
   3. Updates the audiobook record with complete metadata
   4. Enqueues a download job if metadata extraction succeeds
 
-  A Spotify playlist or album is replaced by one audiobook and download per track.
+  A Spotify playlist or album becomes a collection, with one audiobook and download per track.
   """
   use Oban.Worker, queue: :metadata, max_attempts: 3
 
@@ -26,7 +26,12 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
     # Get existing queue item (created when URL was submitted)
     queue_item = Repo.get_by(Downloads.QueueItem, audiobook_id: audiobook_id)
 
-    case extract_metadata(url, audiobook) do
+    result =
+      with {:collection, listing} <- extract_metadata(url, audiobook),
+           {:ok, _collection, tracks} <- Library.import_collection(url, listing),
+           do: {:tracks, tracks}
+
+    case result do
       {:tracks, tracks} ->
         queue_tracks(tracks, audiobook, queue_item)
 
@@ -90,41 +95,24 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
     end
   end
 
-  defp queue_tracks(tracks, collection, queue_item) do
+  # The placeholder is the entry that stood for the whole collection until now
+  defp queue_tracks(tracks, placeholder, queue_item) do
     queued = Enum.count(tracks, &queue_track/1)
 
     Logger.info(
-      "[audiobook #{collection.id}] #{collection.url}: queued #{queued} of #{length(tracks)} tracks"
+      "[audiobook #{placeholder.id}] #{placeholder.url}: queued #{queued} of #{length(tracks)} tracks"
     )
 
-    # The tracks replace the entry that stood for the whole collection
     if queue_item, do: Downloads.delete_queue_item(queue_item)
-    {:ok, _} = Library.delete_audiobook(collection)
+    {:ok, _} = Library.delete_audiobook(placeholder)
 
     {:ok, %{queued: queued}}
   end
 
   # Returns whether the track was queued: not when it is already downloaded or in the queue
-  defp queue_track(track) do
-    audiobook =
-      Repo.get_by(Library.Audiobook, url: track["url"]) || create_track_audiobook(track)
-
-    {:ok, audiobook} = Library.update_audiobook(audiobook, %{song: track})
+  defp queue_track(audiobook) do
     downloaded? = audiobook.file_path != nil and File.exists?(audiobook.file_path)
     not downloaded? and match?({:ok, _}, Downloads.request_download(audiobook))
-  end
-
-  defp create_track_audiobook(track) do
-    {:ok, audiobook} =
-      Library.create_audiobook(%{
-        title: track["name"],
-        author: track["artist"],
-        url: track["url"],
-        duration: track["duration"],
-        cover_image_url: track["cover_url"]
-      })
-
-    audiobook
   end
 
   defp format_error(reason) when is_atom(reason),
@@ -179,9 +167,10 @@ defmodule Ohdio.Workers.MetadataExtractWorker do
              Command.run("python3", [Spotify.script(), "list", url, temp_file],
                label: "audiobook #{audiobook.id}"
              ),
-           {:ok, [first | _] = songs} <- temp_file |> File.read!() |> Jason.decode() do
+           {:ok, %{"songs" => [first | _]} = listing} <-
+             temp_file |> File.read!() |> Jason.decode() do
         if Spotify.collection?(url) do
-          {:tracks, songs}
+          {:collection, listing}
         else
           Library.update_audiobook(audiobook, %{
             title: first["name"] || audiobook.title,

@@ -8,6 +8,8 @@ defmodule Ohdio.Library do
 
   alias Ohdio.Library.Audiobook
   alias Ohdio.Library.CategoryScrape
+  alias Ohdio.Library.Collection
+  alias Ohdio.Library.CollectionItem
 
   @doc """
   Returns the list of audiobooks.
@@ -149,6 +151,77 @@ defmodule Ohdio.Library do
   """
   def change_audiobook(%Audiobook{} = audiobook, attrs \\ %{}) do
     Audiobook.changeset(audiobook, attrs)
+  end
+
+  # Collection functions
+
+  @doc """
+  Saves a playlist or album as listed by `priv/spotify.py`, with its songs in order.
+
+  Importing a URL again adds and reorders songs, but never removes any. Returns the
+  collection and its listed audiobooks; nothing is saved when one of them is invalid.
+  """
+  def import_collection(url, %{"name" => name, "songs" => songs} = listing) do
+    result =
+      Repo.transaction(fn ->
+        collection =
+          (Repo.get_by(Collection, url: url) || %Collection{})
+          |> Collection.changeset(%{
+            title: name,
+            url: url,
+            cover_image_url: listing["cover_url"]
+          })
+          |> save!()
+
+        audiobooks =
+          songs
+          |> Enum.uniq_by(& &1["url"])
+          |> Enum.with_index(1)
+          |> Enum.map(fn {song, position} ->
+            audiobook = import_song!(song)
+
+            Repo.insert!(
+              %CollectionItem{
+                collection_id: collection.id,
+                audiobook_id: audiobook.id,
+                position: position
+              },
+              on_conflict: [set: [position: position]],
+              conflict_target: [:collection_id, :audiobook_id]
+            )
+
+            audiobook
+          end)
+
+        {collection, audiobooks}
+      end)
+
+    with {:ok, {collection, audiobooks}} <- result, do: {:ok, collection, audiobooks}
+  end
+
+  defp import_song!(song) do
+    case Repo.get_by(Audiobook, url: song["url"]) do
+      nil ->
+        Audiobook.changeset(%Audiobook{}, %{
+          title: song["name"],
+          author: song["artist"],
+          url: song["url"],
+          duration: song["duration"],
+          cover_image_url: song["cover_url"],
+          song: song
+        })
+
+      audiobook ->
+        Audiobook.changeset(audiobook, %{song: song})
+    end
+    |> save!()
+  end
+
+  defp save!(changeset) do
+    case Repo.insert_or_update(changeset) do
+      {:ok, record} -> record
+      {:error, changeset} -> Repo.rollback(changeset)
+    end
   end
 
   # CategoryScrape functions

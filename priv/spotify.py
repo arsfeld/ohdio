@@ -1,6 +1,7 @@
 """Spotify support for the workers, on top of spotdl's modules.
 
-    spotify.py list URL OUT.json          write the songs of a track, album or playlist
+    spotify.py list URL OUT.json          write the name, cover and songs of a track, album
+                                          or playlist
     spotify.py download SONG.json OUT.mp3 find a listed song on YouTube Music and download it
 
 The spotdl command asks Spotify about every song again, even when given a file with the
@@ -40,7 +41,13 @@ def list_songs(url, out):
     if not songs:
         sys.exit(f"No songs in {url}")
 
-    Path(out).write_text(json.dumps([song.json for song in songs]), encoding="utf-8")
+    listing = {
+        "name": meta["name"],
+        # Albums come without a cover of their own
+        "cover_url": meta.get("cover_url") or songs[0].cover_url,
+        "songs": [song.json for song in songs],
+    }
+    Path(out).write_text(json.dumps(listing), encoding="utf-8")
     print(f"Found {len(songs)} songs in {meta['name']}")
 
 

@@ -28,4 +28,32 @@ defmodule Ohdio.LibraryFixtures do
 
     audiobook
   end
+
+  @doc """
+  Generate a collection holding the given audiobooks, in order.
+  """
+  def collection_fixture(attrs \\ %{}, audiobooks) do
+    alias Ohdio.Library.{Collection, CollectionItem}
+
+    unique_id = System.unique_integer([:positive])
+
+    collection =
+      %Collection{
+        title: "Mix",
+        url: "https://open.spotify.com/playlist/#{unique_id}",
+        cover_image_url: "https://example.com/mix.jpg"
+      }
+      |> Map.merge(attrs)
+      |> Ohdio.Repo.insert!()
+
+    for {audiobook, position} <- Enum.with_index(audiobooks, 1) do
+      Ohdio.Repo.insert!(%CollectionItem{
+        collection_id: collection.id,
+        audiobook_id: audiobook.id,
+        position: position
+      })
+    end
+
+    collection
+  end
 end
