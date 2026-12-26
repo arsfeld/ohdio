@@ -32,6 +32,24 @@ defmodule OhdioWeb.LibraryLiveTest do
     refute render(view) =~ "Song 1"
   end
 
+  test "opens on what has a file, and nothing else", %{conn: conn, tmp_dir: dir} do
+    ready(dir, %{title: "Fine"})
+    audiobook_fixture(%{title: "Broken"})
+    audiobook_fixture(%{title: "Lost", status: :completed})
+    active = audiobook_fixture(%{title: "Coming"})
+    queue_item_fixture(%{audiobook_id: active.id})
+    empty = collection_fixture(%{title: "Hopeless"}, [audiobook_fixture()])
+
+    for path <- [~p"/library", ~p"/library?filter=all", ~p"/library?q=e"] do
+      {:ok, view, html} = live(conn, path)
+      assert html =~ "Fine"
+      for title <- ["Broken", "Lost", "Coming"], do: refute(html =~ title)
+      refute has_element?(view, "#collection-#{empty.id}")
+      refute has_element?(view, "#filter-all")
+      assert has_element?(view, "#filter-ready[aria-pressed=true]", "1")
+    end
+  end
+
   test "the filters show their counts, and matching songs with playlist and error", ctx do
     song = audiobook_fixture(%{title: "Broken", status: :failed})
     queue_item_fixture(%{audiobook_id: song.id, status: :failed, error_message: "no match"})
@@ -39,7 +57,7 @@ defmodule OhdioWeb.LibraryLiveTest do
     audiobook_fixture(%{title: "Lost", status: :completed})
 
     {:ok, view, _html} = live(ctx.conn, ~p"/library")
-    assert has_element?(view, "#filter-all", "3")
+    assert has_element?(view, "#filter-ready", "1")
     assert has_element?(view, "#filter-missing", "1")
 
     view |> element("#filter-failed", "1") |> render_click()
@@ -51,11 +69,12 @@ defmodule OhdioWeb.LibraryLiveTest do
     refute render(view) =~ "Lost"
   end
 
-  test "searching ignores accents, and finds songs and playlists", %{conn: conn} do
-    audiobook_fixture(%{title: "Un chant de Noël"})
-    song = audiobook_fixture(%{title: "Sleep"})
+  test "searching ignores accents, and finds songs and playlists", ctx do
+    %{conn: conn, tmp_dir: dir} = ctx
+    ready(dir, %{title: "Un chant de Noël"})
+    song = ready(dir, %{title: "Sleep"})
     collection = collection_fixture(%{title: "Noëls"}, [song])
-    audiobook_fixture(%{title: "Other"})
+    ready(dir, %{title: "Other"})
 
     {:ok, view, _html} = live(conn, ~p"/library")
     view |> form("#search-form", %{search: "noel"}) |> render_change()
@@ -68,8 +87,9 @@ defmodule OhdioWeb.LibraryLiveTest do
     refute html =~ "Other"
   end
 
-  test "sorting is kept in the URL and turns around on a second click", %{conn: conn} do
-    for title <- ["Beta", "Alpha"], do: audiobook_fixture(%{title: title})
+  test "sorting is kept in the URL and turns around on a second click", ctx do
+    %{conn: conn, tmp_dir: dir} = ctx
+    for title <- ["Beta", "Alpha"], do: ready(dir, %{title: title})
     {:ok, view, _html} = live(conn, ~p"/library")
 
     view |> element("#sort-title") |> render_click()
@@ -81,8 +101,8 @@ defmodule OhdioWeb.LibraryLiveTest do
     assert render(view) =~ ~r/Beta.*Alpha/s
   end
 
-  test "unknown parameters show the whole library", %{conn: conn} do
-    audiobook_fixture(%{title: "Book"})
+  test "unknown parameters are ignored", %{conn: conn, tmp_dir: dir} do
+    ready(dir, %{title: "Book"})
     {:ok, _view, html} = live(conn, ~p"/library?filter=nope&sort=nope&order=nope")
     assert html =~ "Book"
   end
@@ -133,9 +153,10 @@ defmodule OhdioWeb.LibraryLiveTest do
       assert count() == 2
     end
 
-    test "select all leaves out the songs behind a playlist card", %{conn: conn} do
-      collection_fixture([audiobook_fixture()])
-      book = audiobook_fixture()
+    test "select all leaves out the songs behind a playlist card", ctx do
+      %{conn: conn, tmp_dir: dir} = ctx
+      collection_fixture([ready(dir)])
+      book = ready(dir)
       {:ok, view, _html} = live(conn, ~p"/library")
 
       view |> element("#select-all") |> render_click()
@@ -146,12 +167,13 @@ defmodule OhdioWeb.LibraryLiveTest do
     end
   end
 
-  test "progress updates the page and keeps the selection", %{conn: conn, tmp_dir: dir} do
+  test "a finished download appears, and the selection stays", %{conn: conn, tmp_dir: dir} do
+    book = ready(dir)
     audiobook = audiobook_fixture()
     item = queue_item_fixture(%{audiobook_id: audiobook.id})
     {:ok, view, _html} = live(conn, ~p"/library")
-    assert has_element?(view, "#item-#{audiobook.id}", "Downloading")
-    view |> element("#select-#{audiobook.id}") |> render_click()
+    refute has_element?(view, "#item-#{audiobook.id}")
+    view |> element("#select-#{book.id}") |> render_click()
 
     path = Path.join(dir, "a.mp3")
     File.write!(path, "x")
@@ -159,7 +181,7 @@ defmodule OhdioWeb.LibraryLiveTest do
     # The page waits a second to collect updates
     send(view.pid, :refresh)
 
-    refute has_element?(view, "#item-#{audiobook.id}", "Downloading")
+    assert has_element?(view, "#item-#{audiobook.id}")
     assert has_element?(view, "#delete-selected")
   end
 
@@ -175,9 +197,9 @@ defmodule OhdioWeb.LibraryLiveTest do
     refute has_element?(view, "#details")
   end
 
-  test "the list view shows the same cards", %{conn: conn} do
-    collection = collection_fixture([audiobook_fixture()])
-    book = audiobook_fixture()
+  test "the list view shows the same cards", %{conn: conn, tmp_dir: dir} do
+    collection = collection_fixture([ready(dir)])
+    book = ready(dir)
     {:ok, view, _html} = live(conn, ~p"/library")
     render_click(view, "set_view_mode", %{"view_mode" => "list"})
 

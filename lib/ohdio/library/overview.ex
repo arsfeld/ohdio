@@ -88,10 +88,25 @@ defmodule Ohdio.Library.Overview do
     |> sort(opts, & &1.audiobook)
   end
 
-  @doc "The collections and the entries that are in none, sorted together."
+  @doc """
+  The collections and the entries that are in none, sorted together.
+
+  Takes the options of `entries/2`, without `:search`. A collection matches the filter
+  when one of its songs does.
+  """
   def cards(%__MODULE__{} = overview, opts) do
-    collections = Enum.map(overview.collections, &{:collection, &1})
-    loose = for entry <- overview.entries, entry.collections == [], do: {:entry, entry}
+    filter = Keyword.get(opts, :filter, :all)
+
+    collections =
+      for item <- overview.collections,
+          filter == :all or item.counts[filter] > 0,
+          do: {:collection, item}
+
+    loose =
+      for entry <- overview.entries,
+          entry.collections == [],
+          filter == :all or entry.state == filter,
+          do: {:entry, entry}
 
     sort(collections ++ loose, opts, fn
       {:collection, %{collection: collection}} -> collection

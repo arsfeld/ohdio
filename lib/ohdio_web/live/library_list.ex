@@ -35,14 +35,18 @@ defmodule OhdioWeb.LibraryList do
     |> attach_hook(:library_list_info, :handle_info, &handle_info/2)
   end
 
-  @doc "Reads the filter, search and sort from the URL; unknown values count as absent."
+  @doc """
+  Reads the filter, search and sort from the URL; unknown values count as absent.
+
+  Without a filter, only what has a file is shown.
+  """
   def handle_params(socket, params, path) do
     {default_by, default_order} = socket.assigns.default_sort
     filters = Map.new(Overview.states(), &{to_string(&1), &1})
     sort_by = @sorts[params["sort"]]
 
     opts = [
-      filter: Map.get(filters, params["filter"], :all),
+      filter: Map.get(filters, params["filter"], :ready),
       search: if(is_binary(params["q"]), do: params["q"], else: ""),
       sort_by: sort_by || default_by,
       sort_order: if(sort_by, do: @orders[params["order"]] || :asc, else: default_order)
@@ -166,7 +170,7 @@ defmodule OhdioWeb.LibraryList do
 
     params =
       %{"filter" => to_string(opts[:filter]), "q" => opts[:search]}
-      |> Map.reject(fn {_, value} -> value in ["", "all"] end)
+      |> Map.reject(fn {_, value} -> value in ["", "ready"] end)
       |> then(fn params ->
         if sort == socket.assigns.default_sort,
           do: params,

@@ -31,15 +31,36 @@ defmodule OhdioWeb.CollectionLiveTest do
     for job <- all_enqueued(worker: DownloadWorker), do: job.args["audiobook_id"]
   end
 
-  test "shows the songs in the playlist's order", %{conn: conn, collection: collection} = ctx do
+  # Two more songs with files, around the ones without
+  defp add_ready(ctx, titles) do
+    for {title, position} <- Enum.with_index(titles, 4) do
+      song =
+        audiobook_fixture(%{title: title, status: :completed, file_path: ctx.ready.file_path})
+
+      Ohdio.Repo.insert!(%Ohdio.Library.CollectionItem{
+        collection_id: ctx.collection.id,
+        audiobook_id: song.id,
+        position: position
+      })
+    end
+  end
+
+  test "shows the songs that have a file, in the playlist's order", ctx do
+    %{conn: conn, collection: collection} = ctx
+    add_ready(ctx, ["Nnn", "Bbb"])
     {:ok, view, html} = live(conn, ~p"/library/collections/#{collection.id}")
 
     assert html =~ "Lullabies"
-    assert html =~ "1 of 3 downloaded, 1 failed, 1 file missing"
+    assert html =~ "3 of 5 downloaded, 1 failed, 1 file missing"
     assert has_element?(view, "a[href='#{collection.url}']")
-    assert html =~ ~r/Zzz.*Mmm.*Aaa/s
+    assert html =~ ~r/Zzz.*Nnn.*Bbb/s
     assert has_element?(view, "#item-#{ctx.ready.id}", "3:05")
+    refute has_element?(view, "#item-#{ctx.failed.id}")
+    refute has_element?(view, "#item-#{ctx.missing.id}")
+
+    view |> element("#filter-failed") |> render_click()
     assert has_element?(view, "#item-#{ctx.failed.id}", "no match")
+    view |> element("#filter-missing") |> render_click()
     assert has_element?(view, "#item-#{ctx.missing.id}", "File missing")
   end
 
@@ -65,15 +86,16 @@ defmodule OhdioWeb.CollectionLiveTest do
   end
 
   test "filters, sorts, searches and deletes like the library", %{conn: conn} = ctx do
+    add_ready(ctx, ["Nnn", "Bbb"])
     path = ~p"/library/collections/#{ctx.collection.id}"
     {:ok, view, _html} = live(conn, path)
 
     view |> element("#sort-title") |> render_click()
     assert_patch(view, path <> "?order=asc&sort=title")
-    assert render(view) =~ ~r/Aaa.*Mmm.*Zzz/s
+    assert render(view) =~ ~r/Bbb.*Nnn.*Zzz/s
 
     view |> form("#search-form", %{search: "ZZ"}) |> render_change()
-    refute render(view) =~ "Aaa"
+    refute render(view) =~ "Bbb"
 
     view |> element("#select-#{ctx.ready.id}") |> render_click()
     view |> element("#delete-selected") |> render_click()
@@ -92,12 +114,13 @@ defmodule OhdioWeb.CollectionLiveTest do
   end
 
   test "can go back to the playlist's order after sorting", %{conn: conn} = ctx do
+    add_ready(ctx, ["Nnn", "Bbb"])
     path = ~p"/library/collections/#{ctx.collection.id}"
     {:ok, view, _html} = live(conn, path <> "?sort=title&order=asc")
 
     view |> element("#sort-position") |> render_click()
     assert_patch(view, path)
-    assert render(view) =~ ~r/Zzz.*Mmm.*Aaa/s
+    assert render(view) =~ ~r/Zzz.*Nnn.*Bbb/s
   end
 
   test "searching does not match every song by the playlist's own name", %{conn: conn} = ctx do

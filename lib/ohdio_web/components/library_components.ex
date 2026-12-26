@@ -3,7 +3,7 @@ defmodule OhdioWeb.LibraryComponents do
   use OhdioWeb, :html
 
   @labels [
-    all: "All",
+    ready: "Downloaded",
     active: "Downloading",
     failed: "Failed",
     missing: "File missing"

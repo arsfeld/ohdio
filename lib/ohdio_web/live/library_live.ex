@@ -18,8 +18,8 @@ defmodule OhdioWeb.LibraryLive do
   def handle_params(params, _uri, socket),
     do: {:noreply, LibraryList.handle_params(socket, params, ~p"/library")}
 
-  # Everything shows playlists as cards. A filter or a search shows the items themselves,
-  # because the ones it looks for are often inside a playlist
+  # What is downloaded shows playlists as cards. Another filter or a search shows the items
+  # themselves, because the ones it looks for are often inside a playlist
   def load(socket) do
     opts = socket.assigns.opts
     overview = Overview.load()
@@ -27,13 +27,18 @@ defmodule OhdioWeb.LibraryLive do
 
     {cards, entries} =
       cond do
-        opts[:filter] == :all and not searching? ->
+        opts[:filter] == :ready and not searching? ->
           cards = Overview.cards(overview, opts)
           {cards, for({:entry, entry} <- cards, do: entry)}
 
-        searching? and opts[:filter] == :all ->
+        searching? and opts[:filter] == :ready ->
           entries = Overview.entries(overview, opts)
-          collections = Overview.matching_collections(overview, opts[:search])
+
+          collections =
+            overview
+            |> Overview.matching_collections(opts[:search])
+            |> Enum.filter(&(&1.counts.ready > 0))
+
           {Enum.map(collections, &{:collection, &1}) ++ Enum.map(entries, &{:entry, &1}), entries}
 
         true ->
@@ -45,7 +50,7 @@ defmodule OhdioWeb.LibraryLive do
     |> assign(
       cards: cards,
       counts: overview.counts,
-      grid?: opts[:filter] == :all and not searching?
+      grid?: opts[:filter] == :ready and not searching?
     )
     |> LibraryList.show(entries)
   end
